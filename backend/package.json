@@ -1,0 +1,29 @@
+{
+  "name": "alarma-esp32-backend",
+  "version": "1.0.0",
+  "description": "Backend de sincronizacion y notificaciones push para sistema de seguridad ESP32",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^16.6.1",
+    "express": "^4.22.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AlexamderGG/sistema-seguridad-esp32.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/AlexamderGG/sistema-seguridad-esp32/issues"
+  },
+  "homepage": "https://github.com/AlexamderGG/sistema-seguridad-esp32#readme"
+}

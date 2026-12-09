@@ -1,0 +1,546 @@
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <time.h>
+
+// ==========================================
+// 1. CONFIGURACIÓN DE RED Y SERVIDOR RENDER
+// ==========================================
+const char* WIFI_SSID     = "HUAWEI-2.4G-Jh89";
+const char* WIFI_PASSWORD = "XC3UnnEc";
+
+const char* SERVER_URL    = "https://sistema-seguridad-esp32.onrender.com";
+const char* ESP_API_KEY   = "esp32_trujillo_2026";
+
+// ==========================================
+// 2. PINES DEL ESP32 CENTRAL (30 PINES)
+// ==========================================
+const int PIN_SW420      = 26; // Salida DO del sensor de vibración (Puerta Sala)
+const int PIN_RADAR_SALA = 27; // Salida OUT del radar HLK-LD2410C (Puerta Sala)
+const int PIN_SIRENA     = 25; // Gate del MOSFET para sirena de 12V
+
+// ==========================================
+// 3. ESTRUCTURA DEL PAQUETE ESP-NOW
+// ==========================================
+typedef struct struct_mensaje_nodo {
+  char zona[16];      // "cochera" o "patio"
+  char tipo[16];      // "presencia", "vibracion" o "latido"
+  bool alerta;        // true = disparo de alarma, false = latido de conexión
+} struct_mensaje_nodo;
+
+volatile bool hayPaqueteRemoto = false;
+struct_mensaje_nodo paqueteRemotoPendiente;
+
+unsigned long ultimoLatidoCocheraMs = 0;
+unsigned long ultimoLatidoPatioMs   = 0;
+
+// ==========================================
+// 4. ESTADO DEL SISTEMA, HORARIOS Y NVS
+// ==========================================
+Preferences preferences;
+
+struct HorarioZona {
+  bool activo;
+  int minEncendido;
+  int minApagado;
+};
+
+bool zonaSala          = true;
+bool zonaCochera       = true;
+bool zonaPatio         = true;
+bool modoSilencio      = false;
+bool sirenaEnPresencia = false; // false = radar solo envía notificación; true = también suena sirena
+int  duracionSirenaSeg = 1;
+
+HorarioZona horSala    = { false, 22 * 60, 6 * 60 + 30 };
+HorarioZona horCochera = { true,  22 * 60, 6 * 60 + 30 };
+HorarioZona horPatio   = { false, 23 * 60, 6 * 60 + 0  };
+
+bool sirenaActiva          = false;
+bool sirenaIntermitente    = false;
+bool estadoActualPinSirena = false;
+unsigned long tiempoInicioSirena = 0;
+
+bool primeraSincronizacion = true;
+unsigned long ultimoSyncMs = 0;
+const unsigned long INTERVALO_SYNC_MS = 4000;
+
+// Cooldowns de sensores
+unsigned long ultimaVibracionSalaMs = 0;
+const unsigned long COOLDOWN_VIBRACION_MS = 3000;
+
+unsigned long ultimaPresenciaSalaMs    = 0;
+unsigned long ultimaPresenciaCocheraMs = 0;
+unsigned long ultimaPresenciaPatioMs   = 0;
+const unsigned long COOLDOWN_PRESENCIA_MS = 15000; // Lectura / alerta de presencia cada 15s
+
+bool enviarAlertHttpPendiente = false;
+String httpZona, httpSensor, httpDetalle;
+bool httpSirenaDisparada = false;
+
+// ==========================================
+// UTILIDADES DE HORA Y HORARIO (UTC-5)
+// ==========================================
+int parsearHoraAMinutos(const char* hhmm, int valorPorDefecto) {
+  if (hhmm == nullptr || strlen(hhmm) < 5) return valorPorDefecto;
+  int h = atoi(hhmm);
+  int m = atoi(hhmm + 3);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return valorPorDefecto;
+  return h * 60 + m;
+}
+
+String formatearMinutosAHora(int totalMin) {
+  int h = (totalMin / 60) % 24;
+  int m = totalMin % 60;
+  char buf[6];
+  snprintf(buf, sizeof(buf), "%02d:%02d", h, m);
+  return String(buf);
+}
+
+bool evaluarHorario(const HorarioZona& h) {
+  if (!h.activo) return true;
+
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo, 50)) {
+    return true;
+  }
+
+  int minActual = timeinfo.tm_hour * 60 + timeinfo.tm_min;
+
+  if (h.minEncendido == h.minApagado) {
+    return true;
+  } else if (h.minEncendido < h.minApagado) {
+    return (minActual >= h.minEncendido && minActual < h.minApagado);
+  } else {
+    return (minActual >= h.minEncendido || minActual < h.minApagado);
+  }
+}
+
+bool estaZonaEnHorarioActivo(const String& z) {
+  if (z == "sala")    return evaluarHorario(horSala);
+  if (z == "cochera") return evaluarHorario(horCochera);
+  if (z == "patio")   return evaluarHorario(horPatio);
+  return true;
+}
+
+// ==========================================
+// MEMORIA PERMANENTE (NVS)
+// ==========================================
+void cargarConfiguracionNVS() {
+  preferences.begin("alarma_cfg", true);
+  zonaSala          = preferences.getBool("z_sala", true);
+  zonaCochera       = preferences.getBool("z_cochera", true);
+  zonaPatio         = preferences.getBool("z_patio", true);
+  modoSilencio      = preferences.getBool("silencio", false);
+  sirenaEnPresencia = preferences.getBool("sir_pres", false);
+  duracionSirenaSeg = preferences.getInt("duracion", 1);
+
+  horSala.activo       = preferences.getBool("hs_act", false);
+  horSala.minEncendido = preferences.getInt("hs_on", 22 * 60);
+  horSala.minApagado   = preferences.getInt("hs_off", 6 * 60 + 30);
+
+  horCochera.activo       = preferences.getBool("hc_act", true);
+  horCochera.minEncendido = preferences.getInt("hc_on", 22 * 60);
+  horCochera.minApagado   = preferences.getInt("hc_off", 6 * 60 + 30);
+
+  horPatio.activo       = preferences.getBool("hp_act", false);
+  horPatio.minEncendido = preferences.getInt("hp_on", 23 * 60);
+  horPatio.minApagado   = preferences.getInt("hp_off", 6 * 60);
+  preferences.end();
+
+  Serial.printf("[NVS] Cargado -> Duracion:%ds | SirenaPresencia:%d | HorCochera:%d\n",
+                duracionSirenaSeg, sirenaEnPresencia, horCochera.activo);
+}
+
+void guardarConfiguracionNVS() {
+  preferences.begin("alarma_cfg", false);
+  preferences.putBool("z_sala", zonaSala);
+  preferences.putBool("z_cochera", zonaCochera);
+  preferences.putBool("z_patio", zonaPatio);
+  preferences.putBool("silencio", modoSilencio);
+  preferences.putBool("sir_pres", sirenaEnPresencia);
+  preferences.putInt("duracion", duracionSirenaSeg);
+
+  preferences.putBool("hs_act", horSala.activo);
+  preferences.putInt("hs_on", horSala.minEncendido);
+  preferences.putInt("hs_off", horSala.minApagado);
+
+  preferences.putBool("hc_act", horCochera.activo);
+  preferences.putInt("hc_on", horCochera.minEncendido);
+  preferences.putInt("hc_off", horCochera.minApagado);
+
+  preferences.putBool("hp_act", horPatio.activo);
+  preferences.putInt("hp_on", horPatio.minEncendido);
+  preferences.putInt("hp_off", horPatio.minApagado);
+  preferences.end();
+}
+
+// ==========================================
+// CONTROL DE SIRENA 12V (MOSFET)
+// ==========================================
+void activarSirena(bool intermitente = false) {
+  sirenaActiva = true;
+  sirenaIntermitente = intermitente;
+  tiempoInicioSirena = millis();
+
+  digitalWrite(PIN_SIRENA, HIGH);
+  estadoActualPinSirena = true;
+
+  Serial.printf("[SIRENA] >>> ENCENDIDA (%d seg | Modo: %s) <<<\n",
+                duracionSirenaSeg,
+                intermitente ? "INTERMITENTE 1.5s/1s" : "CONTINUO");
+}
+
+void apagarSirena() {
+  digitalWrite(PIN_SIRENA, LOW);
+  estadoActualPinSirena = false;
+  sirenaActiva = false;
+  sirenaIntermitente = false;
+  Serial.println("[SIRENA] Apagada.");
+}
+
+void actualizarPatronSirena(unsigned long ahora) {
+  if (!sirenaActiva) return;
+
+  unsigned long transcurrido = ahora - tiempoInicioSirena;
+  unsigned long duracionTotalMs = (unsigned long)duracionSirenaSeg * 1000UL;
+
+  if (transcurrido >= duracionTotalMs) {
+    apagarSirena();
+    return;
+  }
+
+  if (sirenaIntermitente) {
+    unsigned long posicionCiclo = transcurrido % 2500UL;
+    bool debeSonar = (posicionCiclo < 1500UL);
+
+    if (debeSonar != estadoActualPinSirena) {
+      estadoActualPinSirena = debeSonar;
+      digitalWrite(PIN_SIRENA, debeSonar ? HIGH : LOW);
+    }
+  }
+}
+
+// ==========================================
+// PROCESAMIENTO CENTRAL DE ALERTAS
+// ==========================================
+void procesarEventoSeguridad(const char* zona, const char* sensor, const char* detalle) {
+  String z = String(zona);
+  String s = String(sensor);
+
+  if (!estaZonaEnHorarioActivo(z)) {
+    Serial.printf("[HORARIO APAGADO] Alerta en '%s' ignorada fuera de su horario.\n", zona);
+    return;
+  }
+
+  bool zonaHabilitada = false;
+  if (z == "sala")         zonaHabilitada = zonaSala;
+  else if (z == "cochera") zonaHabilitada = zonaCochera;
+  else if (z == "patio")   zonaHabilitada = zonaPatio;
+
+  if (!zonaHabilitada) {
+    Serial.printf("[ALERTA IGNORADA] Zona '%s' está desarmada.\n", zona);
+    return;
+  }
+
+  // Enfriamiento de 15 segundos para sensores de presencia en cualquier zona
+  unsigned long ahora = millis();
+  bool esPresencia = (s == "presencia" || s == "radar");
+  if (esPresencia) {
+    unsigned long* ultimoMsPtr = nullptr;
+    if (z == "sala")         ultimoMsPtr = &ultimaPresenciaSalaMs;
+    else if (z == "cochera") ultimoMsPtr = &ultimaPresenciaCocheraMs;
+    else if (z == "patio")   ultimoMsPtr = &ultimaPresenciaPatioMs;
+
+    if (ultimoMsPtr != nullptr) {
+      if (*ultimoMsPtr != 0 && (ahora - *ultimoMsPtr < COOLDOWN_PRESENCIA_MS)) {
+        return; // Aún dentro de los 15 segundos de espera para esta zona
+      }
+      *ultimoMsPtr = ahora;
+    }
+  }
+
+  // Decidir si dispara sirena física o solo envía notificación
+  bool disparoFisico = false;
+  bool permitirSirena = !modoSilencio && (!esPresencia || sirenaEnPresencia);
+
+  if (permitirSirena) {
+    bool usarIntermitencia = (z == "cochera");
+    activarSirena(usarIntermitencia);
+    disparoFisico = true;
+  } else {
+    Serial.printf("[SOLO NOTIFICACION] Alerta (%s) en %s sin sonar sirena.\n", sensor, zona);
+  }
+
+  httpZona = z;
+  httpSensor = s;
+  httpDetalle = String(detalle);
+  httpSirenaDisparada = disparoFisico;
+  enviarAlertHttpPendiente = true;
+}
+
+// ==========================================
+// CALLBACK DE RECEPCIÓN ESP-NOW
+// ==========================================
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+void onDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len) {
+#else
+void onDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
+#endif
+  if (len == sizeof(struct_mensaje_nodo)) {
+    memcpy((void*)&paqueteRemotoPendiente, incomingData, sizeof(struct_mensaje_nodo));
+    hayPaqueteRemoto = true;
+  }
+}
+
+// ==========================================
+// COMUNICACIÓN HTTP CON RENDER
+// ==========================================
+void enviarAlertaARender() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+
+  String url = String(SERVER_URL) + "/api/esp32/alert";
+  if (http.begin(client, url)) {
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("x-esp-key", ESP_API_KEY);
+    http.setTimeout(5000);
+
+    StaticJsonDocument<256> doc;
+    doc["zona"] = httpZona;
+    doc["sensor"] = httpSensor;
+    doc["detalle"] = httpDetalle;
+    doc["sirenaDisparada"] = httpSirenaDisparada;
+
+    String payload;
+    serializeJson(doc, payload);
+
+    http.POST(payload);
+    http.end();
+  }
+}
+
+void sincronizarConRender() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+
+  String url = String(SERVER_URL) + "/api/esp32/sync";
+  if (http.begin(client, url)) {
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("x-esp-key", ESP_API_KEY);
+    http.setTimeout(5000);
+
+    StaticJsonDocument<768> docOut;
+    docOut["sirenaActiva"] = sirenaActiva;
+    docOut["inicializando"] = primeraSincronizacion;
+
+    JsonObject actObj = docOut.createNestedObject("horariosActivosAhora");
+    actObj["sala"] = evaluarHorario(horSala);
+    actObj["cochera"] = evaluarHorario(horCochera);
+    actObj["patio"] = evaluarHorario(horPatio);
+
+    JsonObject zonasObj = docOut.createNestedObject("zonasNvs");
+    zonasObj["sala"] = zonaSala;
+    zonasObj["cochera"] = zonaCochera;
+    zonasObj["patio"] = zonaPatio;
+    docOut["modoSilencioNvs"] = modoSilencio;
+    docOut["sirenaEnPresenciaNvs"] = sirenaEnPresencia;
+    docOut["duracionSirenaNvs"] = duracionSirenaSeg;
+
+    JsonObject horObj = docOut.createNestedObject("horariosNvs");
+    JsonObject hs = horObj.createNestedObject("sala");
+    hs["activo"] = horSala.activo;
+    hs["horaEncendido"] = formatearMinutosAHora(horSala.minEncendido);
+    hs["horaApagado"] = formatearMinutosAHora(horSala.minApagado);
+
+    JsonObject hc = horObj.createNestedObject("cochera");
+    hc["activo"] = horCochera.activo;
+    hc["horaEncendido"] = formatearMinutosAHora(horCochera.minEncendido);
+    hc["horaApagado"] = formatearMinutosAHora(horCochera.minApagado);
+
+    JsonObject hp = horObj.createNestedObject("patio");
+    hp["activo"] = horPatio.activo;
+    hp["horaEncendido"] = formatearMinutosAHora(horPatio.minEncendido);
+    hp["horaApagado"] = formatearMinutosAHora(horPatio.minApagado);
+
+    String payload;
+    serializeJson(docOut, payload);
+
+    int httpCode = http.POST(payload);
+    if (httpCode == 200) {
+      String respuesta = http.getString();
+      StaticJsonDocument<1024> docIn;
+      DeserializationError err = deserializeJson(docIn, respuesta);
+
+      if (!err && docIn["ok"]) {
+        primeraSincronizacion = false;
+
+        bool nSala       = docIn["zonas"]["sala"] | zonaSala;
+        bool nCochera    = docIn["zonas"]["cochera"] | zonaCochera;
+        bool nPatio      = docIn["zonas"]["patio"] | zonaPatio;
+        bool nSilencio   = docIn["modoSilencio"] | modoSilencio;
+        bool nSirPres    = docIn["sirenaEnPresencia"] | sirenaEnPresencia;
+        int  nDuracion   = docIn["duracionSirenaSeg"] | duracionSirenaSeg;
+
+        bool nHsAct = docIn["horarios"]["sala"]["activo"] | horSala.activo;
+        int  nHsOn  = parsearHoraAMinutos(docIn["horarios"]["sala"]["horaEncendido"], horSala.minEncendido);
+        int  nHsOff = parsearHoraAMinutos(docIn["horarios"]["sala"]["horaApagado"], horSala.minApagado);
+
+        bool nHcAct = docIn["horarios"]["cochera"]["activo"] | horCochera.activo;
+        int  nHcOn  = parsearHoraAMinutos(docIn["horarios"]["cochera"]["horaEncendido"], horCochera.minEncendido);
+        int  nHcOff = parsearHoraAMinutos(docIn["horarios"]["cochera"]["horaApagado"], horCochera.minApagado);
+
+        bool nHpAct = docIn["horarios"]["patio"]["activo"] | horPatio.activo;
+        int  nHpOn  = parsearHoraAMinutos(docIn["horarios"]["patio"]["horaEncendido"], horPatio.minEncendido);
+        int  nHpOff = parsearHoraAMinutos(docIn["horarios"]["patio"]["horaApagado"], horPatio.minApagado);
+
+        bool cambio = (nSala != zonaSala || nCochera != zonaCochera || nPatio != zonaPatio ||
+                       nSilencio != modoSilencio || nSirPres != sirenaEnPresencia || nDuracion != duracionSirenaSeg ||
+                       nHsAct != horSala.activo || nHsOn != horSala.minEncendido || nHsOff != horSala.minApagado ||
+                       nHcAct != horCochera.activo || nHcOn != horCochera.minEncendido || nHcOff != horCochera.minApagado ||
+                       nHpAct != horPatio.activo || nHpOn != horPatio.minEncendido || nHpOff != horPatio.minApagado);
+
+        if (cambio) {
+          zonaSala = nSala;
+          zonaCochera = nCochera;
+          zonaPatio = nPatio;
+          modoSilencio = nSilencio;
+          sirenaEnPresencia = nSirPres;
+          duracionSirenaSeg = nDuracion;
+
+          horSala    = { nHsAct, nHsOn, nHsOff };
+          horCochera = { nHcAct, nHcOn, nHcOff };
+          horPatio   = { nHpAct, nHpOn, nHpOff };
+
+          guardarConfiguracionNVS();
+          Serial.println("[SYNC] Configuración guardada en NVS.");
+        }
+
+        const char* comando = docIn["comando"];
+        if (comando != nullptr) {
+          String cmd = String(comando);
+          if (cmd == "APAGAR_SIRENA") {
+            apagarSirena();
+          } else if (cmd == "TEST_SIRENA") {
+            activarSirena(false);
+          }
+        }
+      }
+    }
+    http.end();
+  }
+}
+
+void setup() {
+  setCpuFrequencyMhz(80);
+  Serial.begin(115200);
+  delay(500);
+
+  pinMode(PIN_SIRENA, OUTPUT);
+  digitalWrite(PIN_SIRENA, LOW);
+  pinMode(PIN_SW420, INPUT);
+  pinMode(PIN_RADAR_SALA, INPUT);
+
+  cargarConfiguracionNVS();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.print("Conectando a Wi-Fi");
+  int intentos = 0;
+  while (WiFi.status() != WL_CONNECTED && intentos < 30) {
+    delay(500);
+    Serial.print(".");
+    intentos++;
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("Wi-Fi conectado. IP: ");
+    Serial.println(WiFi.localIP());
+    configTime(-5 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+  }
+
+  Serial.print("DIRECCIÓN MAC ESP32 CENTRAL: ");
+  Serial.println(WiFi.macAddress());
+
+  if (esp_now_init() == ESP_OK) {
+    esp_now_register_recv_cb(onDataRecv);
+    Serial.printf("Receptor ESP-NOW listo en canal %d.\n", WiFi.channel());
+  }
+}
+
+void loop() {
+  unsigned long ahora = millis();
+
+  // 1. Procesar paquetes ESP-NOW recibidos de Cochera o Patio
+  if (hayPaqueteRemoto) {
+    struct_mensaje_nodo msg;
+    noInterrupts();
+    memcpy(&msg, (const void*)&paqueteRemotoPendiente, sizeof(struct_mensaje_nodo));
+    hayPaqueteRemoto = false;
+    interrupts();
+
+    String z = String(msg.zona);
+    String t = String(msg.tipo);
+
+    if (z == "cochera") ultimoLatidoCocheraMs = ahora;
+    if (z == "patio")   ultimoLatidoPatioMs   = ahora;
+
+    if (!msg.alerta) {
+      Serial.printf("[ESP-NOW] Latido recibido de: %s\n", msg.zona);
+    } else {
+      String detalleLegible = (t == "presencia")
+        ? "Presencia humana detectada por radar"
+        : "Vibración / golpe detectado en portón";
+
+      procesarEventoSeguridad(msg.zona, msg.tipo, detalleLegible.c_str());
+    }
+  }
+
+  // 2. Lectura local del sensor SW-420 en Puerta Principal (Sala)
+  if (digitalRead(PIN_SW420) == HIGH) {
+    if (ahora - ultimaVibracionSalaMs > COOLDOWN_VIBRACION_MS) {
+      ultimaVibracionSalaMs = ahora;
+      Serial.println("[LOCAL] Vibración detectada en Puerta Principal (Sala)");
+      procesarEventoSeguridad("sala", "vibracion", "Vibración / golpe en puerta principal");
+    }
+  }
+
+  // 3. Lectura local del radar HLK-LD2410C en Puerta Principal (Sala) cada 15s
+  if (digitalRead(PIN_RADAR_SALA) == HIGH) {
+    if (ultimaPresenciaSalaMs == 0 || (ahora - ultimaPresenciaSalaMs >= COOLDOWN_PRESENCIA_MS)) {
+      Serial.println("[LOCAL] Presencia detectada por radar en Puerta Principal (Sala)");
+      procesarEventoSeguridad("sala", "presencia", "Presencia humana detectada en puerta principal");
+    }
+  }
+
+  // 4. Control de tiempo y patrón (continuo o intermitente) de la sirena
+  actualizarPatronSirena(ahora);
+
+  // 5. Envío de alerta HTTP pendiente al servidor Render
+  if (enviarAlertHttpPendiente) {
+    enviarAlertHttpPendiente = false;
+    enviarAlertaARender();
+  }
+
+  // 6. Sincronización periódica cada 4 segundos con Render
+  if (ahora - ultimoSyncMs >= INTERVALO_SYNC_MS) {
+    ultimoSyncMs = ahora;
+    if (WiFi.status() != WL_CONNECTED) {
+      WiFi.reconnect();
+    } else {
+      sincronizarConRender();
+    }
+  }
+}

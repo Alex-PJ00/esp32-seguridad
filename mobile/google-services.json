@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "221583806759",
+    "project_id": "seguridadhogar-esp32",
+    "storage_bucket": "seguridadhogar-esp32.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:221583806759:android:bacb1f7066499c3ecb1902",
+        "android_client_info": {
+          "package_name": "com.seguridadhogar.esp32"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBThUAFlG0tPvJ2KJ8Y8ITMv-XBN_CloG8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
