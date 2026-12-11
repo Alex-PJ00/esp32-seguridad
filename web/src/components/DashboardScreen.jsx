@@ -46,6 +46,7 @@ export default function DashboardScreen({ session, onLogout }) {
     modoSilencio: false,
     sirenaEnPresencia: false,
     duracionSirenaSeg: 1,
+    duracionSirenaPresenciaSeg: 1,
     sirenaActiva: false,
     espOnline: false,
     historial: [],
@@ -53,6 +54,7 @@ export default function DashboardScreen({ session, onLogout }) {
 
   const [zonaHorarioSel, setZonaHorarioSel] = useState('cochera');
   const [sliderDragging, setSliderDragging] = useState(false);
+  const [sliderPresenciaDragging, setSliderPresenciaDragging] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState('');
   const [remainingText, setRemainingText] = useState(() => formatRemaining(session?.expiresAt));
@@ -116,6 +118,9 @@ export default function DashboardScreen({ session, onLogout }) {
           duracionSirenaSeg: sliderDragging
             ? prev.duracionSirenaSeg
             : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
+          duracionSirenaPresenciaSeg: sliderPresenciaDragging
+            ? prev.duracionSirenaPresenciaSeg
+            : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaPresenciaSeg ?? 1),
           sirenaActiva: Boolean(data.state.sirenaActiva),
           espOnline: Boolean(data.espOnline),
           historial: data.state.historial || [],
@@ -126,7 +131,7 @@ export default function DashboardScreen({ session, onLogout }) {
         onLogout();
       }
     }
-  }, [token, onLogout, sliderDragging]);
+  }, [token, onLogout, sliderDragging, sliderPresenciaDragging]);
 
   const cargarLogs = useCallback(async () => {
     if (!token) return;
@@ -177,6 +182,10 @@ export default function DashboardScreen({ session, onLogout }) {
             ...prev,
             ...data.state,
             duracionSirenaSeg: Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
+            duracionSirenaPresenciaSeg: Math.min(
+              MAX_DURACION_SEG,
+              data.state.duracionSirenaPresenciaSeg ?? 1
+            ),
           }));
         }
         if (logMeta) {
@@ -286,7 +295,19 @@ export default function DashboardScreen({ session, onLogout }) {
       { duracionSirenaSeg: segundos },
       {
         tipo: 'CONFIG',
-        accion: 'Duración de sirena modificada',
+        accion: 'Duración de sirena (SW-420) modificada',
+        detalles: `Nueva duración: ${segundos} seg`,
+      }
+    );
+  };
+
+  const commitDuracionSirenaPresencia = (segundos) => {
+    setSliderPresenciaDragging(false);
+    updateConfig(
+      { duracionSirenaPresenciaSeg: segundos },
+      {
+        tipo: 'CONFIG',
+        accion: 'Duración de sirena (Presencia) modificada',
         detalles: `Nueva duración: ${segundos} seg`,
       }
     );
@@ -324,6 +345,10 @@ export default function DashboardScreen({ session, onLogout }) {
   };
 
   const duracionClamped = Math.max(0, Math.min(MAX_DURACION_SEG, state.duracionSirenaSeg));
+  const duracionPresenciaClamped = Math.max(
+    0,
+    Math.min(MAX_DURACION_SEG, state.duracionSirenaPresenciaSeg)
+  );
   const logsToDisplay = serverLogsSupported ? serverLogs : localFallbackLogs;
 
   return (
@@ -546,7 +571,10 @@ export default function DashboardScreen({ session, onLogout }) {
 
             <div className="range-section">
               <div className="range-header">
-                <span className="zone-name">Duración de Sirena</span>
+                <div>
+                  <span className="zone-name">Duración Sirena (Vibración SW-420)</span>
+                  <div className="zone-sub">Tiempo de sonido al detectar vibración o golpe</div>
+                </div>
                 <span className="duration-badge">{duracionClamped} seg</span>
               </div>
               <input
@@ -563,6 +591,55 @@ export default function DashboardScreen({ session, onLogout }) {
                 }
                 onMouseUp={(e) => commitDuracionSirena(Number(e.target.value))}
                 onTouchEnd={(e) => commitDuracionSirena(Number(e.target.value))}
+              />
+              <div className="range-labels">
+                <span>0s</span>
+                <span>10s</span>
+                <span>20s</span>
+              </div>
+            </div>
+
+            <div
+              className="range-section"
+              style={{ opacity: state.sirenaEnPresencia ? 1 : 0.65 }}
+            >
+              <div className="range-header">
+                <div>
+                  <span className="zone-name">Duración Sirena (Presencia / Radar)</span>
+                  <div className="zone-sub">
+                    {state.sirenaEnPresencia
+                      ? 'Tiempo de sonido al detectar presencia humana'
+                      : 'Se aplicará cuando actives "Sirena con sensor de presencia"'}
+                  </div>
+                </div>
+                <span
+                  className="duration-badge"
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.16)',
+                    color: '#fbbf24',
+                  }}
+                >
+                  {duracionPresenciaClamped} seg
+                </span>
+              </div>
+              <input
+                className="range-input"
+                style={{ accentColor: '#fbbf24' }}
+                type="range"
+                min={0}
+                max={MAX_DURACION_SEG}
+                step={1}
+                value={duracionPresenciaClamped}
+                onMouseDown={() => setSliderPresenciaDragging(true)}
+                onTouchStart={() => setSliderPresenciaDragging(true)}
+                onChange={(e) =>
+                  setState((prev) => ({
+                    ...prev,
+                    duracionSirenaPresenciaSeg: Number(e.target.value),
+                  }))
+                }
+                onMouseUp={(e) => commitDuracionSirenaPresencia(Number(e.target.value))}
+                onTouchEnd={(e) => commitDuracionSirenaPresencia(Number(e.target.value))}
               />
               <div className="range-labels">
                 <span>0s</span>

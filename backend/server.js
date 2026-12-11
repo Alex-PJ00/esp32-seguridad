@@ -104,6 +104,7 @@ let systemState = {
   modoSilencio: false,
   sirenaEnPresencia: false,
   duracionSirenaSeg: 1,
+  duracionSirenaPresenciaSeg: 1,
   horarios: {
     sala: { activo: false, horaEncendido: '22:00', horaApagado: '06:30' },
     cochera: { activo: true, horaEncendido: '22:00', horaApagado: '06:30' },
@@ -275,6 +276,7 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     modoSilencio,
     sirenaEnPresencia,
     duracionSirenaSeg,
+    duracionSirenaPresenciaSeg,
     horarios,
     comando
   } = req.body;
@@ -329,7 +331,7 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     if (systemState.duracionSirenaSeg !== duracionSirenaSeg) {
       registrarLog({
         tipo: 'CONFIG',
-        accion: 'Duración de sirena modificada',
+        accion: 'Duración de sirena (SW-420) modificada',
         detalles: `${systemState.duracionSirenaSeg}s → ${duracionSirenaSeg}s`,
         dispositivo: infoDisp.dispositivo,
         origen: infoDisp.origen,
@@ -337,6 +339,23 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
       });
     }
     systemState.duracionSirenaSeg = duracionSirenaSeg;
+  }
+  if (
+    typeof duracionSirenaPresenciaSeg === 'number' &&
+    duracionSirenaPresenciaSeg >= 0 &&
+    duracionSirenaPresenciaSeg <= 180
+  ) {
+    if (systemState.duracionSirenaPresenciaSeg !== duracionSirenaPresenciaSeg) {
+      registrarLog({
+        tipo: 'CONFIG',
+        accion: 'Duración de sirena (Presencia) modificada',
+        detalles: `${systemState.duracionSirenaPresenciaSeg}s → ${duracionSirenaPresenciaSeg}s`,
+        dispositivo: infoDisp.dispositivo,
+        origen: infoDisp.origen,
+        ip: infoDisp.ip
+      });
+    }
+    systemState.duracionSirenaPresenciaSeg = duracionSirenaPresenciaSeg;
   }
   if (horarios && typeof horarios === 'object') {
     const regexHora = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -395,6 +414,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     modoSilencioNvs,
     sirenaEnPresenciaNvs,
     duracionSirenaNvs,
+    duracionSirenaPresenciaNvs,
     horariosNvs,
     inicializando
   } = req.body;
@@ -406,6 +426,9 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     if (typeof modoSilencioNvs === 'boolean') systemState.modoSilencio = modoSilencioNvs;
     if (typeof sirenaEnPresenciaNvs === 'boolean') systemState.sirenaEnPresencia = sirenaEnPresenciaNvs;
     if (typeof duracionSirenaNvs === 'number') systemState.duracionSirenaSeg = duracionSirenaNvs;
+    if (typeof duracionSirenaPresenciaNvs === 'number') {
+      systemState.duracionSirenaPresenciaSeg = duracionSirenaPresenciaNvs;
+    }
     if (horariosNvs && typeof horariosNvs === 'object') {
       ['sala', 'cochera', 'patio'].forEach((z) => {
         if (horariosNvs[z]) {
@@ -432,6 +455,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     modoSilencio: systemState.modoSilencio,
     sirenaEnPresencia: systemState.sirenaEnPresencia,
     duracionSirenaSeg: systemState.duracionSirenaSeg,
+    duracionSirenaPresenciaSeg: systemState.duracionSirenaPresenciaSeg,
     horarios: systemState.horarios,
     comando: systemState.comandoPendiente
   };

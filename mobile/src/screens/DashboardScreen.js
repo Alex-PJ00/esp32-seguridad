@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,13 +9,13 @@ import {
   Alert,
   RefreshControl,
   Platform,
-  PanResponder,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { apiRequest } from '../config/api';
+import DurationSlider from '../components/DurationSlider';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -80,6 +80,7 @@ export default function DashboardScreen({ session, onLogout }) {
     modoSilencio: false,
     sirenaEnPresencia: false,
     duracionSirenaSeg: 1,
+    duracionSirenaPresenciaSeg: 1,
     sirenaActiva: false,
     espOnline: false,
     historial: [],
@@ -89,11 +90,7 @@ export default function DashboardScreen({ session, onLogout }) {
   const [zonaHorarioSel, setZonaHorarioSel] = useState('cochera');
   const [pickerVisible, setPickerVisible] = useState(null);
   const [arrastrandoSlider, setArrastrandoSlider] = useState(false);
-
-  const sliderRef = useRef(null);
-  const sliderMetricsRef = useRef({ left: 0, width: 1 });
-  const ultimoValorSliderRef = useRef(state.duracionSirenaSeg);
-  const updateConfigRef = useRef(null);
+  const [arrastrandoSliderPresencia, setArrastrandoSliderPresencia] = useState(false);
 
   useEffect(() => {
     if (!token) return;
@@ -116,7 +113,10 @@ export default function DashboardScreen({ session, onLogout }) {
           sirenaEnPresencia: Boolean(data.state.sirenaEnPresencia),
           duracionSirenaSeg: arrastrandoSlider
             ? prev.duracionSirenaSeg
-            : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg),
+            : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
+          duracionSirenaPresenciaSeg: arrastrandoSliderPresencia
+            ? prev.duracionSirenaPresenciaSeg
+            : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaPresenciaSeg ?? 1),
           sirenaActiva: Boolean(data.state.sirenaActiva),
           espOnline: Boolean(data.espOnline),
           historial: data.state.historial || [],
@@ -127,7 +127,7 @@ export default function DashboardScreen({ session, onLogout }) {
         onLogout();
       }
     }
-  }, [token, onLogout, arrastrandoSlider]);
+  }, [token, onLogout, arrastrandoSlider, arrastrandoSliderPresencia]);
 
   useEffect(() => {
     cargarEstado();
@@ -154,7 +154,11 @@ export default function DashboardScreen({ session, onLogout }) {
           setState((prev) => ({
             ...prev,
             ...data.state,
-            duracionSirenaSeg: Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg),
+            duracionSirenaSeg: Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
+            duracionSirenaPresenciaSeg: Math.min(
+              MAX_DURACION_SEG,
+              data.state.duracionSirenaPresenciaSeg ?? 1
+            ),
           }));
         }
       } catch (err) {
@@ -167,48 +171,6 @@ export default function DashboardScreen({ session, onLogout }) {
     },
     [token, onLogout]
   );
-
-  useEffect(() => {
-    updateConfigRef.current = updateConfig;
-  }, [updateConfig]);
-
-  const actualizarSegundosDesdeToque = (pageX) => {
-    const { left, width } = sliderMetricsRef.current;
-    if (width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (pageX - left) / width));
-    const segundos = Math.round(ratio * MAX_DURACION_SEG);
-    ultimoValorSliderRef.current = segundos;
-    setState((prev) => ({ ...prev, duracionSirenaSeg: segundos }));
-  };
-
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (evt) => {
-        setArrastrandoSlider(true);
-        const pageX = evt.nativeEvent.pageX;
-        if (sliderRef.current) {
-          sliderRef.current.measure((_x, _y, width, _height, pageXLeft) => {
-            sliderMetricsRef.current = { left: pageXLeft, width };
-            actualizarSegundosDesdeToque(pageX);
-          });
-        }
-      },
-      onPanResponderMove: (evt) => {
-        actualizarSegundosDesdeToque(evt.nativeEvent.pageX);
-      },
-      onPanResponderRelease: () => {
-        setArrastrandoSlider(false);
-        if (updateConfigRef.current) {
-          updateConfigRef.current({ duracionSirenaSeg: ultimoValorSliderRef.current });
-        }
-      },
-      onPanResponderTerminate: () => {
-        setArrastrandoSlider(false);
-      },
-    })
-  ).current;
 
   const toggleZona = (zonaKey, valor) => {
     setState((prev) => ({
@@ -298,14 +260,11 @@ export default function DashboardScreen({ session, onLogout }) {
     horaApagado: '06:30',
   };
 
-  const duracionClamped = Math.max(0, Math.min(MAX_DURACION_SEG, state.duracionSirenaSeg));
-  const porcentajeBarra = `${(duracionClamped / MAX_DURACION_SEG) * 100}%`;
-
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
-      scrollEnabled={!arrastrandoSlider}
+      scrollEnabled={!arrastrandoSlider && !arrastrandoSliderPresencia}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#38bdf8" />}
     >
       {/* Cabecera */}
@@ -476,30 +435,35 @@ export default function DashboardScreen({ session, onLogout }) {
           />
         </View>
 
-        {/* Barra Horizontal de Duración 0s a 20s */}
-        <View style={styles.durationSection}>
-          <View style={styles.durationHeader}>
-            <Text style={styles.zoneName}>Duración de Sirena</Text>
-            <Text style={styles.durationBadge}>{duracionClamped} seg</Text>
-          </View>
+        {/* Barras de Duración Independientes (0s a 20s) */}
+        <DurationSlider
+          label="Duración Sirena (Vibración SW-420)"
+          subtitle="Tiempo de sonido al detectar vibración o golpe"
+          value={state.duracionSirenaSeg}
+          maxSeconds={MAX_DURACION_SEG}
+          accentColor="#38bdf8"
+          fillColor="#0284c7"
+          onDragChange={setArrastrandoSlider}
+          onChange={(seg) => setState((prev) => ({ ...prev, duracionSirenaSeg: seg }))}
+          onCommit={(seg) => updateConfig({ duracionSirenaSeg: seg })}
+        />
 
-          <View
-            ref={sliderRef}
-            style={styles.sliderTouchArea}
-            {...panResponder.panHandlers}
-          >
-            <View style={styles.sliderTrack}>
-              <View style={[styles.sliderFill, { width: porcentajeBarra }]} />
-            </View>
-            <View style={[styles.sliderThumb, { left: porcentajeBarra }]} />
-          </View>
-
-          <View style={styles.sliderLabelsRow}>
-            <Text style={styles.sliderLimitText}>0s</Text>
-            <Text style={styles.sliderLimitText}>10s</Text>
-            <Text style={styles.sliderLimitText}>20s</Text>
-          </View>
-        </View>
+        <DurationSlider
+          label="Duración Sirena (Presencia / Radar)"
+          subtitle={
+            state.sirenaEnPresencia
+              ? 'Tiempo de sonido al detectar presencia humana'
+              : 'Se aplicará cuando actives "Sirena con sensor de presencia"'
+          }
+          value={state.duracionSirenaPresenciaSeg}
+          maxSeconds={MAX_DURACION_SEG}
+          accentColor="#fbbf24"
+          fillColor="#d97706"
+          disabled={!state.sirenaEnPresencia}
+          onDragChange={setArrastrandoSliderPresencia}
+          onChange={(seg) => setState((prev) => ({ ...prev, duracionSirenaPresenciaSeg: seg }))}
+          onCommit={(seg) => updateConfig({ duracionSirenaPresenciaSeg: seg })}
+        />
 
         <View style={styles.sirenActions}>
           <TouchableOpacity style={styles.testBtn} onPress={probarSirena}>

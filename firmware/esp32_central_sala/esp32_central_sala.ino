@@ -55,6 +55,7 @@ bool zonaPatio         = true;
 bool modoSilencio      = false;
 bool sirenaEnPresencia = false; // false = radar solo envía notificación; true = también suena sirena
 int  duracionSirenaSeg = 1;
+int  duracionSirenaPresenciaSeg = 1;
 
 HorarioZona horSala    = { false, 22 * 60, 6 * 60 + 30 };
 HorarioZona horCochera = { true,  22 * 60, 6 * 60 + 30 };
@@ -63,6 +64,7 @@ HorarioZona horPatio   = { false, 23 * 60, 6 * 60 + 0  };
 bool sirenaActiva          = false;
 bool sirenaIntermitente    = false;
 bool estadoActualPinSirena = false;
+int  duracionSirenaActualSeg = 1;
 unsigned long tiempoInicioSirena = 0;
 
 bool primeraSincronizacion = true;
@@ -138,6 +140,7 @@ void cargarConfiguracionNVS() {
   modoSilencio      = preferences.getBool("silencio", false);
   sirenaEnPresencia = preferences.getBool("sir_pres", false);
   duracionSirenaSeg = preferences.getInt("duracion", 1);
+  duracionSirenaPresenciaSeg = preferences.getInt("dur_pres", duracionSirenaSeg);
 
   horSala.activo       = preferences.getBool("hs_act", false);
   horSala.minEncendido = preferences.getInt("hs_on", 22 * 60);
@@ -164,6 +167,7 @@ void guardarConfiguracionNVS() {
   preferences.putBool("silencio", modoSilencio);
   preferences.putBool("sir_pres", sirenaEnPresencia);
   preferences.putInt("duracion", duracionSirenaSeg);
+  preferences.putInt("dur_pres", duracionSirenaPresenciaSeg);
 
   preferences.putBool("hs_act", horSala.activo);
   preferences.putInt("hs_on", horSala.minEncendido);
@@ -182,16 +186,20 @@ void guardarConfiguracionNVS() {
 // ==========================================
 // CONTROL DE SIRENA 12V (MOSFET)
 // ==========================================
-void activarSirena(bool intermitente = false) {
+void activarSirena(bool intermitente = false, int duracionSeg = -1) {
+  int duracionFinal = (duracionSeg >= 0) ? duracionSeg : duracionSirenaSeg;
+  if (duracionFinal <= 0) return;
+
   sirenaActiva = true;
   sirenaIntermitente = intermitente;
+  duracionSirenaActualSeg = duracionFinal;
   tiempoInicioSirena = millis();
 
   digitalWrite(PIN_SIRENA, HIGH);
   estadoActualPinSirena = true;
 
   Serial.printf("[SIRENA] >>> ENCENDIDA (%d seg | Modo: %s) <<<\n",
-                duracionSirenaSeg,
+                duracionSirenaActualSeg,
                 intermitente ? "INTERMITENTE 1.5s/1s" : "CONTINUO");
 }
 
@@ -207,7 +215,7 @@ void actualizarPatronSirena(unsigned long ahora) {
   if (!sirenaActiva) return;
 
   unsigned long transcurrido = ahora - tiempoInicioSirena;
-  unsigned long duracionTotalMs = (unsigned long)duracionSirenaSeg * 1000UL;
+  unsigned long duracionTotalMs = (unsigned long)duracionSirenaActualSeg * 1000UL;
 
   if (transcurrido >= duracionTotalMs) {
     apagarSirena();
@@ -266,11 +274,12 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
 
   // Decidir si dispara sirena física o solo envía notificación
   bool disparoFisico = false;
-  bool permitirSirena = !modoSilencio && (!esPresencia || sirenaEnPresencia);
+  int duracionAUsar = esPresencia ? duracionSirenaPresenciaSeg : duracionSirenaSeg;
+  bool permitirSirena = !modoSilencio && (!esPresencia || sirenaEnPresencia) && (duracionAUsar > 0);
 
   if (permitirSirena) {
     bool usarIntermitencia = (z == "cochera");
-    activarSirena(usarIntermitencia);
+    activarSirena(usarIntermitencia, duracionAUsar);
     disparoFisico = true;
   } else {
     Serial.printf("[SOLO NOTIFICACION] Alerta (%s) en %s sin sonar sirena.\n", sensor, zona);
@@ -356,6 +365,7 @@ void sincronizarConRender() {
     docOut["modoSilencioNvs"] = modoSilencio;
     docOut["sirenaEnPresenciaNvs"] = sirenaEnPresencia;
     docOut["duracionSirenaNvs"] = duracionSirenaSeg;
+    docOut["duracionSirenaPresenciaNvs"] = duracionSirenaPresenciaSeg;
 
     JsonObject horObj = docOut.createNestedObject("horariosNvs");
     JsonObject hs = horObj.createNestedObject("sala");
@@ -391,6 +401,7 @@ void sincronizarConRender() {
         bool nSilencio   = docIn["modoSilencio"] | modoSilencio;
         bool nSirPres    = docIn["sirenaEnPresencia"] | sirenaEnPresencia;
         int  nDuracion   = docIn["duracionSirenaSeg"] | duracionSirenaSeg;
+        int  nDurPres    = docIn["duracionSirenaPresenciaSeg"] | duracionSirenaPresenciaSeg;
 
         bool nHsAct = docIn["horarios"]["sala"]["activo"] | horSala.activo;
         int  nHsOn  = parsearHoraAMinutos(docIn["horarios"]["sala"]["horaEncendido"], horSala.minEncendido);
@@ -405,7 +416,8 @@ void sincronizarConRender() {
         int  nHpOff = parsearHoraAMinutos(docIn["horarios"]["patio"]["horaApagado"], horPatio.minApagado);
 
         bool cambio = (nSala != zonaSala || nCochera != zonaCochera || nPatio != zonaPatio ||
-                       nSilencio != modoSilencio || nSirPres != sirenaEnPresencia || nDuracion != duracionSirenaSeg ||
+                       nSilencio != modoSilencio || nSirPres != sirenaEnPresencia ||
+                       nDuracion != duracionSirenaSeg || nDurPres != duracionSirenaPresenciaSeg ||
                        nHsAct != horSala.activo || nHsOn != horSala.minEncendido || nHsOff != horSala.minApagado ||
                        nHcAct != horCochera.activo || nHcOn != horCochera.minEncendido || nHcOff != horCochera.minApagado ||
                        nHpAct != horPatio.activo || nHpOn != horPatio.minEncendido || nHpOff != horPatio.minApagado);
@@ -417,6 +429,7 @@ void sincronizarConRender() {
           modoSilencio = nSilencio;
           sirenaEnPresencia = nSirPres;
           duracionSirenaSeg = nDuracion;
+          duracionSirenaPresenciaSeg = nDurPres;
 
           horSala    = { nHsAct, nHsOn, nHsOff };
           horCochera = { nHcAct, nHcOn, nHcOff };
