@@ -6,7 +6,7 @@
 // 1. CONFIGURACIÓN DE HARDWARE Y RED
 // ==========================================
 #define PIN_RADAR 26   // HLK-LD2410C (pin OUT)
-#define PIN_SW420 27   // SW-420 (pin DO)d:\TRAE_PROJECTS\sistema-seguridad-esp32\firmware\esp32_central_sala\esp32_central_sala.ino
+#define PIN_SW420 27   // SW-420 (pin DO)
 
 // Nombre de tu red Wi-Fi (para detección inicial rápida)
 const char* WIFI_SSID = "HUAWEI-2.4G-Jh89";
@@ -85,7 +85,7 @@ uint8_t buscarCanalInicial() {
 }
 
 // Envía una vez en el canal actual y espera confirmación ACK del Central
-bool intentarEnvioEnCanalActual() {d:\TRAE_PROJECTS\sistema-seguridad-esp32\firmware\esp32_central_sala\esp32_central_sala.ino
+bool intentarEnvioEnCanalActual() {
   esperandoConfirmacion = true;
   ultimoEnvioExitoso = false;
 
