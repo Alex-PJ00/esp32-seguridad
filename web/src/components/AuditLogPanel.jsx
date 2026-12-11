@@ -43,9 +43,11 @@ export default function AuditLogPanel({ logs, serverLogsSupported }) {
         .map(escape)
         .join(',')
     );
-    // BOM UTF-8 (\uFEFF) para que Excel reconozca tildes, ñ y flechas correctamente
-    const csv = '\uFEFF' + [headers.map(escape).join(','), ...rows].join('\r\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const csvBody = [headers.map(escape).join(','), ...rows].join('\r\n');
+    // BOM UTF-8 explícito (EF BB BF) para que Excel reconozca tildes, ñ y flechas correctamente
+    const blob = new Blob([new Uint8Array([0xef, 0xbb, 0xbf]), csvBody], {
+      type: 'text/csv;charset=utf-8;',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -58,7 +60,15 @@ export default function AuditLogPanel({ logs, serverLogsSupported }) {
     if (filteredLogs.length === 0 || exportingXlsx) return;
     setExportingXlsx(true);
     try {
-      const ExcelJS = (await import('exceljs')).default;
+      const mod = await import('exceljs');
+      const ExcelJS = mod.default?.Workbook
+        ? mod.default
+        : mod.Workbook
+          ? mod
+          : globalThis.ExcelJS;
+      if (!ExcelJS?.Workbook) {
+        throw new Error('No se pudo inicializar el generador de Excel');
+      }
       const workbook = new ExcelJS.Workbook();
       workbook.creator = 'Sistema Seguridad ESP32';
       workbook.created = new Date();
