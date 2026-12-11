@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Monitor, Smartphone, Cpu, Download, Search, FileText } from 'lucide-react';
+import { Monitor, Smartphone, Cpu, Download, Search, FileText, FileSpreadsheet } from 'lucide-react';
 
 function renderOriginIcon(origen) {
   if (origen === 'mobile') return <Smartphone size={14} />;
@@ -7,10 +7,18 @@ function renderOriginIcon(origen) {
   return <Monitor size={14} />;
 }
 
+const TIPO_EXCEL_STYLES = {
+  CONFIG: { fill: 'FFE0F2FE', font: 'FF0369A1' },
+  AUTH: { fill: 'FFF3E8FF', font: 'FF7E22CE' },
+  COMANDO: { fill: 'FFFEF3C7', font: 'FFB45309' },
+  ALERTA: { fill: 'FFFEE2E2', font: 'FFB91C1C' },
+};
+
 export default function AuditLogPanel({ logs, serverLogsSupported }) {
   const [search, setSearch] = useState('');
   const [tipoFilter, setTipoFilter] = useState('ALL');
   const [origenFilter, setOrigenFilter] = useState('ALL');
+  const [exportingXlsx, setExportingXlsx] = useState(false);
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -28,14 +36,15 @@ export default function AuditLogPanel({ logs, serverLogsSupported }) {
   }, [logs, search, tipoFilter, origenFilter]);
 
   const exportCsv = () => {
-    const headers = ['Fecha/Hora', 'Tipo', 'Acción', 'Detalles', 'Dispositivo', 'Origen', 'IP'];
+    const headers = ['Fecha y Hora', 'Tipo', 'Acción', 'Detalles', 'Dispositivo', 'Origen', 'IP'];
     const escape = (val) => `"${String(val || '').replace(/"/g, '""')}"`;
     const rows = filteredLogs.map((l) =>
       [l.fechaHora, l.tipo, l.accion, l.detalles, l.dispositivo, l.origen, l.ip]
         .map(escape)
         .join(',')
     );
-    const csv = [headers.map(escape).join(','), ...rows].join('\n');
+    // BOM UTF-8 (\uFEFF) para que Excel reconozca tildes, ñ y flechas correctamente
+    const csv = '\uFEFF' + [headers.map(escape).join(','), ...rows].join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -45,6 +54,131 @@ export default function AuditLogPanel({ logs, serverLogsSupported }) {
     URL.revokeObjectURL(url);
   };
 
+  const exportExcel = async () => {
+    if (filteredLogs.length === 0 || exportingXlsx) return;
+    setExportingXlsx(true);
+    try {
+      const ExcelJS = (await import('exceljs')).default;
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'Sistema Seguridad ESP32';
+      workbook.created = new Date();
+
+      const sheet = workbook.addWorksheet('Bitácora de Logs', {
+        views: [{ state: 'frozen', ySplit: 4 }],
+      });
+
+      sheet.columns = [
+        { key: 'fechaHora', width: 23 },
+        { key: 'tipo', width: 13 },
+        { key: 'accion', width: 32 },
+        { key: 'detalles', width: 44 },
+        { key: 'dispositivo', width: 30 },
+        { key: 'origen', width: 12 },
+        { key: 'ip', width: 18 },
+      ];
+
+      // Título principal
+      sheet.mergeCells('A1:G1');
+      const titleCell = sheet.getCell('A1');
+      titleCell.value = 'BITÁCORA DE LOGS • SISTEMA DE SEGURIDAD ESP32';
+      titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+      titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      sheet.getRow(1).height = 30;
+
+      // Subtítulo con fecha de exportación y conteo
+      sheet.mergeCells('A2:G2');
+      const subCell = sheet.getCell('A2');
+      const ahoraStr = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' });
+      subCell.value = `Exportado: ${ahoraStr}   |   Total de registros: ${filteredLogs.length}`;
+      subCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
+      subCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+      subCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      sheet.getRow(2).height = 22;
+
+      // Fila vacía separadora
+      sheet.getRow(3).height = 8;
+
+      // Cabecera de tabla
+      const headerRow = sheet.getRow(4);
+      headerRow.values = ['Fecha y Hora', 'Tipo', 'Acción', 'Detalles', 'Dispositivo', 'Origen', 'IP'];
+      headerRow.height = 24;
+      headerRow.eachCell((cell) => {
+        cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF334155' } },
+          bottom: { style: 'medium', color: { argb: 'FF0284C7' } },
+          left: { style: 'thin', color: { argb: 'FF334155' } },
+          right: { style: 'thin', color: { argb: 'FF334155' } },
+        };
+      });
+      sheet.getCell('B4').alignment = { vertical: 'middle', horizontal: 'center' };
+      sheet.getCell('F4').alignment = { vertical: 'middle', horizontal: 'center' };
+
+      // Filas de datos
+      filteredLogs.forEach((log, idx) => {
+        const row = sheet.addRow({
+          fechaHora: log.fechaHora || '',
+          tipo: log.tipo || '',
+          accion: log.accion || '',
+          detalles: log.detalles || '—',
+          dispositivo: log.dispositivo || '',
+          origen: log.origen || '',
+          ip: log.ip || '—',
+        });
+
+        const isEven = idx % 2 === 0;
+        const rowBg = isEven ? 'FFFFFFFF' : 'FFF8FAFC';
+
+        row.eachCell((cell, colNumber) => {
+          cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: colNumber === 2 || colNumber === 6 ? 'center' : 'left',
+            wrapText: true,
+          };
+          cell.border = {
+            top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          };
+        });
+
+        // Estilo tipo badge en columna B (Tipo)
+        const tipoStyle = TIPO_EXCEL_STYLES[log.tipo];
+        if (tipoStyle) {
+          const tipoCell = row.getCell(2);
+          tipoCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: tipoStyle.fill } };
+          tipoCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: tipoStyle.font } };
+        }
+
+        // Acción en negrita
+        row.getCell(3).font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+        // IP en fuente monoespaciada
+        row.getCell(7).font = { name: 'Consolas', size: 9, color: { argb: 'FF475569' } };
+      });
+
+      sheet.autoFilter = 'A4:G4';
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `bitacora-seguridad-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingXlsx(false);
+    }
+  };
+
   return (
     <div className="card">
       <div className="card-header">
@@ -52,13 +186,23 @@ export default function AuditLogPanel({ logs, serverLogsSupported }) {
           <FileText size={18} />
           Bitácora de Logs y Auditoría
         </h2>
-        <button className="btn-ghost" onClick={exportCsv} disabled={filteredLogs.length === 0}>
-          <Download size={15} />
-          Exportar CSV
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            className="btn-ghost"
+            onClick={exportExcel}
+            disabled={filteredLogs.length === 0 || exportingXlsx}
+          >
+            <FileSpreadsheet size={15} />
+            {exportingXlsx ? 'Generando...' : 'Exportar Excel (.xlsx)'}
+          </button>
+          <button className="btn-ghost" onClick={exportCsv} disabled={filteredLogs.length === 0}>
+            <Download size={15} />
+            Exportar CSV
+          </button>
+        </div>
       </div>
       <p className="card-sub">
-        Registro cronológico de cambios de configuración, accesos, comandos de sirena y alertas por dispositivo.
+        Registro cronológico de cambios de configuración, accesos, comandos de sirena y alertas por dispositivo (máximo 250 registros recientes en memoria del servidor).
       </p>
 
       {!serverLogsSupported && (
