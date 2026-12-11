@@ -1,0 +1,626 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Shield,
+  LogOut,
+  RefreshCw,
+  Clock,
+  Volume2,
+  VolumeX,
+  BellRing,
+  Sliders,
+  FileText,
+  Radio,
+} from 'lucide-react';
+import { apiRequest } from '../config/api';
+import { getDeviceLabel } from '../utils/device';
+import AuditLogPanel from './AuditLogPanel';
+
+const ZONAS_INFO = [
+  { key: 'sala', nombre: 'Puerta Principal (Sala)', sub: 'Radar humano + SW-420 (Central)' },
+  { key: 'cochera', nombre: 'Cochera', sub: 'Radar humano + SW-420 (ESP-NOW)' },
+  { key: 'patio', nombre: 'Patio', sub: 'Radar humano + SW-420 (ESP-NOW)' },
+];
+
+const MAX_DURACION_SEG = 20;
+
+function formatRemaining(expiresAt) {
+  if (!expiresAt) return '30m';
+  const diff = Math.max(0, expiresAt - Date.now());
+  const mins = Math.floor(diff / 60000);
+  const secs = Math.floor((diff % 60000) / 1000);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export default function DashboardScreen({ session, onLogout }) {
+  const token = session?.token;
+
+  const [activeTab, setActiveTab] = useState('control');
+  const [state, setState] = useState({
+    zonas: { sala: true, cochera: true, patio: true },
+    horarios: {
+      sala: { activo: false, horaEncendido: '22:00', horaApagado: '06:30' },
+      cochera: { activo: true, horaEncendido: '22:00', horaApagado: '06:30' },
+      patio: { activo: false, horaEncendido: '23:00', horaApagado: '06:00' },
+    },
+    horariosActivosAhora: { sala: true, cochera: true, patio: true },
+    modoSilencio: false,
+    sirenaEnPresencia: false,
+    duracionSirenaSeg: 1,
+    sirenaActiva: false,
+    espOnline: false,
+    historial: [],
+  });
+
+  const [zonaHorarioSel, setZonaHorarioSel] = useState('cochera');
+  const [sliderDragging, setSliderDragging] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [toast, setToast] = useState('');
+  const [remainingText, setRemainingText] = useState(() => formatRemaining(session?.expiresAt));
+
+  const [serverLogs, setServerLogs] = useState([]);
+  const [serverLogsSupported, setServerLogsSupported] = useState(true);
+  const [localFallbackLogs, setLocalFallbackLogs] = useState(() => [
+    {
+      id: `local-login-${Date.now()}`,
+      fechaHora: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' }),
+      tipo: 'AUTH',
+      accion: 'Inicio de sesión exitoso',
+      detalles: 'Sesión web iniciada',
+      dispositivo: getDeviceLabel(),
+      origen: 'web',
+      ip: 'local',
+    },
+  ]);
+
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((msg) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 3200);
+  }, []);
+
+  const appendLocalLog = useCallback((tipo, accion, detalles = '') => {
+    const entry = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fechaHora: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' }),
+      tipo,
+      accion,
+      detalles,
+      dispositivo: getDeviceLabel(),
+      origen: 'web',
+      ip: 'local',
+    };
+    setLocalFallbackLogs((prev) => [entry, ...prev].slice(0, 150));
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setRemainingText(formatRemaining(session?.expiresAt));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [session?.expiresAt]);
+
+  const cargarEstado = useCallback(async () => {
+    if (!token) return;
+    try {
+      const data = await apiRequest('/api/state', { token });
+      if (data?.ok && data?.state) {
+        setState((prev) => ({
+          ...prev,
+          zonas: data.state.zonas || prev.zonas,
+          horarios: data.state.horarios || prev.horarios,
+          horariosActivosAhora: data.state.horariosActivosAhora || prev.horariosActivosAhora,
+          modoSilencio: Boolean(data.state.modoSilencio),
+          sirenaEnPresencia: Boolean(data.state.sirenaEnPresencia),
+          duracionSirenaSeg: sliderDragging
+            ? prev.duracionSirenaSeg
+            : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
+          sirenaActiva: Boolean(data.state.sirenaActiva),
+          espOnline: Boolean(data.espOnline),
+          historial: data.state.historial || [],
+        }));
+      }
+    } catch (err) {
+      if (err.status === 401 && onLogout) {
+        onLogout();
+      }
+    }
+  }, [token, onLogout, sliderDragging]);
+
+  const cargarLogs = useCallback(async () => {
+    if (!token) return;
+    try {
+      const data = await apiRequest('/api/logs', { token });
+      if (data?.ok && Array.isArray(data.logs)) {
+        setServerLogs(data.logs);
+        setServerLogsSupported(true);
+      }
+    } catch (err) {
+      if (err.status === 401 && onLogout) {
+        onLogout();
+        return;
+      }
+      if (err.status === 404) {
+        setServerLogsSupported(false);
+      }
+    }
+  }, [token, onLogout]);
+
+  useEffect(() => {
+    cargarEstado();
+    cargarLogs();
+    const timer = setInterval(() => {
+      cargarEstado();
+      cargarLogs();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [cargarEstado, cargarLogs]);
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    await Promise.all([cargarEstado(), cargarLogs()]);
+    setRefreshing(false);
+  };
+
+  const updateConfig = useCallback(
+    async (payload, logMeta) => {
+      if (!token) return;
+      try {
+        const data = await apiRequest('/api/config', {
+          method: 'POST',
+          token,
+          body: payload,
+        });
+        if (data?.ok && data?.state) {
+          setState((prev) => ({
+            ...prev,
+            ...data.state,
+            duracionSirenaSeg: Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
+          }));
+        }
+        if (logMeta) {
+          appendLocalLog(logMeta.tipo, logMeta.accion, logMeta.detalles);
+        }
+        cargarLogs();
+      } catch (err) {
+        if (err.status === 401 && onLogout) {
+          onLogout();
+          return;
+        }
+        showToast(err.message || 'Error al enviar configuración');
+      }
+    },
+    [token, onLogout, appendLocalLog, cargarLogs, showToast]
+  );
+
+  const handleLogoutClick = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST', token });
+    } catch {
+      // Ignore network errors on logout
+    }
+    onLogout();
+  };
+
+  const toggleZona = (zonaKey, valor) => {
+    const nombre = ZONAS_INFO.find((z) => z.key === zonaKey)?.nombre || zonaKey;
+    setState((prev) => ({
+      ...prev,
+      zonas: { ...prev.zonas, [zonaKey]: valor },
+    }));
+    updateConfig(
+      { zonas: { [zonaKey]: valor } },
+      {
+        tipo: 'CONFIG',
+        accion: `Zona ${nombre} ${valor ? 'activada' : 'desactivada'}`,
+        detalles: `Nuevo estado: ${valor ? 'Activa' : 'Inactiva'}`,
+      }
+    );
+  };
+
+  const toggleModoSilencio = (valor) => {
+    setState((prev) => ({ ...prev, modoSilencio: valor }));
+    updateConfig(
+      { modoSilencio: valor },
+      {
+        tipo: 'CONFIG',
+        accion: `Modo Silencio ${valor ? 'activado' : 'desactivado'}`,
+        detalles: valor ? 'Sensores silenciados' : 'Sirena habilitada según configuración',
+      }
+    );
+  };
+
+  const toggleSirenaEnPresencia = (valor) => {
+    setState((prev) => ({ ...prev, sirenaEnPresencia: valor }));
+    updateConfig(
+      { sirenaEnPresencia: valor },
+      {
+        tipo: 'CONFIG',
+        accion: `Sirena en presencia ${valor ? 'activada' : 'desactivada'}`,
+        detalles: valor ? 'Radares dispararán sirena' : 'Radares solo enviarán notificación',
+      }
+    );
+  };
+
+  const toggleHorarioZona = (valor) => {
+    setState((prev) => ({
+      ...prev,
+      horarios: {
+        ...prev.horarios,
+        [zonaHorarioSel]: { ...prev.horarios[zonaHorarioSel], activo: valor },
+      },
+    }));
+    updateConfig(
+      { horarios: { [zonaHorarioSel]: { activo: valor } } },
+      {
+        tipo: 'CONFIG',
+        accion: `Horario de ${zonaHorarioSel} ${valor ? 'activado' : 'desactivado'}`,
+        detalles: `Rango: ${state.horarios[zonaHorarioSel]?.horaEncendido} - ${state.horarios[zonaHorarioSel]?.horaApagado}`,
+      }
+    );
+  };
+
+  const changeHorarioHora = (campo, nuevaHora) => {
+    if (!nuevaHora) return;
+    setState((prev) => ({
+      ...prev,
+      horarios: {
+        ...prev.horarios,
+        [zonaHorarioSel]: { ...prev.horarios[zonaHorarioSel], [campo]: nuevaHora },
+      },
+    }));
+    updateConfig(
+      { horarios: { [zonaHorarioSel]: { [campo]: nuevaHora } } },
+      {
+        tipo: 'CONFIG',
+        accion: `Horario de ${zonaHorarioSel} actualizado`,
+        detalles: `${campo === 'horaEncendido' ? 'Encendido' : 'Apagado'}: ${nuevaHora}`,
+      }
+    );
+  };
+
+  const commitDuracionSirena = (segundos) => {
+    setSliderDragging(false);
+    updateConfig(
+      { duracionSirenaSeg: segundos },
+      {
+        tipo: 'CONFIG',
+        accion: 'Duración de sirena modificada',
+        detalles: `Nueva duración: ${segundos} seg`,
+      }
+    );
+  };
+
+  const probarSirena = async () => {
+    await updateConfig(
+      { comando: 'TEST_SIRENA' },
+      {
+        tipo: 'COMANDO',
+        accion: 'Prueba de sirena enviada',
+        detalles: 'Comando TEST_SIRENA enviado a ESP32',
+      }
+    );
+    showToast('Prueba enviada: la sirena sonará en unos segundos.');
+  };
+
+  const detenerSirena = async () => {
+    await updateConfig(
+      { comando: 'APAGAR_SIRENA' },
+      {
+        tipo: 'COMANDO',
+        accion: 'Sirena apagada manualmente',
+        detalles: 'Comando APAGAR_SIRENA enviado a ESP32',
+      }
+    );
+    setState((prev) => ({ ...prev, sirenaActiva: false }));
+    showToast('Comando de apagado de sirena enviado.');
+  };
+
+  const horarioActual = state.horarios[zonaHorarioSel] || {
+    activo: false,
+    horaEncendido: '22:00',
+    horaApagado: '06:30',
+  };
+
+  const duracionClamped = Math.max(0, Math.min(MAX_DURACION_SEG, state.duracionSirenaSeg));
+  const logsToDisplay = serverLogsSupported ? serverLogs : localFallbackLogs;
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-title-row">
+          <div className="brand-badge">
+            <Shield size={22} />
+          </div>
+          <div>
+            <h1>Seguridad Hogar • ESP32</h1>
+            <div className="status-line">
+              <span className={`status-dot ${state.espOnline ? 'online' : 'offline'}`} />
+              <span>
+                {state.espOnline ? 'ESP32 Central En Línea' : 'ESP32 Central Desconectado'}
+              </span>
+              {state.sirenaActiva && <span className="siren-active-pill">SIRENA ACTIVA</span>}
+            </div>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <span className="session-pill" title="Tiempo restante de sesión">
+            <Clock size={14} />
+            Sesión: {remainingText}
+          </span>
+          <button className="btn-ghost" onClick={handleManualRefresh} disabled={refreshing}>
+            <RefreshCw size={15} />
+            {refreshing ? 'Actualizando...' : 'Actualizar'}
+          </button>
+          <button className="btn-danger-ghost" onClick={handleLogoutClick}>
+            <LogOut size={15} />
+            Salir
+          </button>
+        </div>
+      </header>
+
+      <nav className="nav-tabs">
+        <button
+          className={`nav-tab ${activeTab === 'control' ? 'active' : ''}`}
+          onClick={() => setActiveTab('control')}
+        >
+          <Sliders size={16} />
+          Panel de Control
+        </button>
+        <button
+          className={`nav-tab ${activeTab === 'logs' ? 'active' : ''}`}
+          onClick={() => setActiveTab('logs')}
+        >
+          <FileText size={16} />
+          Bitácora de Logs
+          <span className="count-badge">{logsToDisplay.length}</span>
+        </button>
+      </nav>
+
+      {activeTab === 'control' ? (
+        <div className="dashboard-grid">
+          {/* Zonas de Protección */}
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <Radio size={18} />
+                Zonas de Protección
+              </h2>
+            </div>
+            <div className="zone-list">
+              {ZONAS_INFO.map((z) => {
+                const enHorario = state.horariosActivosAhora?.[z.key] ?? true;
+                const usaHorario = state.horarios?.[z.key]?.activo ?? false;
+                const activa = Boolean(state.zonas[z.key]);
+                return (
+                  <div key={z.key} className={`zone-item ${activa ? 'active' : ''}`}>
+                    <div>
+                      <div className="zone-name">{z.nombre}</div>
+                      <div className="zone-sub">{z.sub}</div>
+                      {usaHorario && (
+                        <div className={`schedule-tag ${enHorario ? 'on' : 'off'}`}>
+                          {enHorario
+                            ? `● En horario activo (${state.horarios[z.key].horaEncendido} - ${state.horarios[z.key].horaApagado})`
+                            : `○ En reposo por horario (${state.horarios[z.key].horaEncendido} - ${state.horarios[z.key].horaApagado})`}
+                        </div>
+                      )}
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={activa}
+                        onChange={(e) => toggleZona(z.key, e.target.checked)}
+                      />
+                      <span className="slider-toggle" />
+                    </label>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Horario Automático por Zona */}
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <Clock size={18} />
+                Horario Automático por Zona
+              </h2>
+            </div>
+            <p className="card-sub">
+              Define en qué horas se activa cada ESP32 de forma independiente.
+            </p>
+
+            <div className="seg-tabs">
+              {[
+                { key: 'sala', label: 'Sala' },
+                { key: 'cochera', label: 'Cochera' },
+                { key: 'patio', label: 'Patio' },
+              ].map((tab) => {
+                const selected = zonaHorarioSel === tab.key;
+                const activoBadge = state.horarios[tab.key]?.activo;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    className={`seg-btn ${selected ? 'active' : ''}`}
+                    onClick={() => setZonaHorarioSel(tab.key)}
+                  >
+                    {tab.label} {activoBadge ? '●' : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="zone-item">
+              <div>
+                <div className="zone-name">
+                  Programar {zonaHorarioSel.charAt(0).toUpperCase() + zonaHorarioSel.slice(1)}
+                </div>
+                <div className="zone-sub">
+                  {horarioActual.activo
+                    ? 'Solo alertará dentro del rango elegido'
+                    : 'Desactivado (vigila las 24 horas)'}
+                </div>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(horarioActual.activo)}
+                  onChange={(e) => toggleHorarioZona(e.target.checked)}
+                />
+                <span className="slider-toggle" />
+              </label>
+            </div>
+
+            {horarioActual.activo && (
+              <div className="time-grid">
+                <div className="time-box">
+                  <label htmlFor="hora-encendido">Activar desde</label>
+                  <input
+                    id="hora-encendido"
+                    type="time"
+                    value={horarioActual.horaEncendido || '22:00'}
+                    onChange={(e) => changeHorarioHora('horaEncendido', e.target.value)}
+                  />
+                </div>
+                <div className="time-box">
+                  <label htmlFor="hora-apagado">Desactivar a las</label>
+                  <input
+                    id="hora-apagado"
+                    type="time"
+                    value={horarioActual.horaApagado || '06:30'}
+                    onChange={(e) => changeHorarioHora('horaApagado', e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Control de Sirena 12V */}
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <Volume2 size={18} />
+                Control de Sirena (12V)
+              </h2>
+            </div>
+
+            <div className="zone-list">
+              <div className="zone-item">
+                <div>
+                  <div className="zone-name">Modo Silencio Total</div>
+                  <div className="zone-sub">Silencia todos los sensores (vibración y radar)</div>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={state.modoSilencio}
+                    onChange={(e) => toggleModoSilencio(e.target.checked)}
+                  />
+                  <span className="slider-toggle warning" />
+                </label>
+              </div>
+
+              <div className="zone-item">
+                <div>
+                  <div className="zone-name">Sirena con sensor de presencia</div>
+                  <div className="zone-sub">
+                    {state.sirenaEnPresencia
+                      ? 'Activada: suena sirena y envía notificación'
+                      : 'Apagada: los radares solo envían notificación'}
+                  </div>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={state.sirenaEnPresencia}
+                    onChange={(e) => toggleSirenaEnPresencia(e.target.checked)}
+                  />
+                  <span className="slider-toggle" />
+                </label>
+              </div>
+            </div>
+
+            <div className="range-section">
+              <div className="range-header">
+                <span className="zone-name">Duración de Sirena</span>
+                <span className="duration-badge">{duracionClamped} seg</span>
+              </div>
+              <input
+                className="range-input"
+                type="range"
+                min={0}
+                max={MAX_DURACION_SEG}
+                step={1}
+                value={duracionClamped}
+                onMouseDown={() => setSliderDragging(true)}
+                onTouchStart={() => setSliderDragging(true)}
+                onChange={(e) =>
+                  setState((prev) => ({ ...prev, duracionSirenaSeg: Number(e.target.value) }))
+                }
+                onMouseUp={(e) => commitDuracionSirena(Number(e.target.value))}
+                onTouchEnd={(e) => commitDuracionSirena(Number(e.target.value))}
+              />
+              <div className="range-labels">
+                <span>0s</span>
+                <span>10s</span>
+                <span>20s</span>
+              </div>
+            </div>
+
+            <div className="siren-actions">
+              <button type="button" className="btn-test" onClick={probarSirena}>
+                <Volume2 size={16} />
+                Probar Sirena
+              </button>
+              <button type="button" className="btn-stop" onClick={detenerSirena}>
+                <VolumeX size={16} />
+                Apagar Sirena
+              </button>
+            </div>
+          </section>
+
+          {/* Últimas Alertas */}
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <BellRing size={18} />
+                Últimas Alertas
+              </h2>
+            </div>
+            {state.historial.length === 0 ? (
+              <p className="zone-sub">Sin eventos recientes.</p>
+            ) : (
+              <div className="alert-list">
+                {state.historial.slice(0, 15).map((item) => {
+                  const isRadar = item.sensor === 'radar' || item.sensor === 'presencia';
+                  return (
+                    <div key={item.id} className="alert-row">
+                      <span className={`alert-dot ${isRadar ? 'radar' : 'vib'}`} />
+                      <div style={{ flex: 1 }}>
+                        <div className="zone-name">
+                          [{item.nombreZona || item.zona}] {item.detalle}
+                        </div>
+                        <div className="zone-sub">
+                          {item.fechaHora} •{' '}
+                          {item.sirenaDisparada ? 'Sirena 12V activada' : 'Solo notificación'}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <AuditLogPanel logs={logsToDisplay} serverLogsSupported={serverLogsSupported} />
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

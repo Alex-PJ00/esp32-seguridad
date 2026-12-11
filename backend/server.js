@@ -13,6 +13,87 @@ const ESP_API_KEY = process.env.ESP_API_KEY || 'clave_esp32_segura';
 const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutos exactos
 
 const activeSessions = new Map();
+const bitacoraLogs = [];
+const MAX_BITACORA_LOGS = 250;
+
+function obtenerIpCliente(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'desconocida';
+}
+
+function detectarDispositivo(req, explicitDevice) {
+  const ip = obtenerIpCliente(req);
+  const customDevice = explicitDevice || req.headers['x-device-info'];
+  const clientType = req.headers['x-client-type'];
+
+  if (customDevice && typeof customDevice === 'string') {
+    return {
+      dispositivo: customDevice.slice(0, 120),
+      origen: clientType === 'mobile' ? 'mobile' : 'web',
+      ip
+    };
+  }
+
+  const ua = req.headers['user-agent'] || '';
+  if (/Expo|okhttp|ReactNative|CFNetwork|Dalvik/i.test(ua)) {
+    const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iOS|CFNetwork/i.test(ua) ? 'iOS' : 'Móvil';
+    return {
+      dispositivo: `App Móvil (${os})`,
+      origen: 'mobile',
+      ip
+    };
+  }
+
+  if (/Mozilla|Chrome|Safari|Firefox|Edg/i.test(ua)) {
+    let browser = 'Navegador';
+    if (/Edg/i.test(ua)) browser = 'Edge';
+    else if (/Chrome/i.test(ua)) browser = 'Chrome';
+    else if (/Firefox/i.test(ua)) browser = 'Firefox';
+    else if (/Safari/i.test(ua)) browser = 'Safari';
+
+    let os = 'Desconocido';
+    if (/Windows/i.test(ua)) os = 'Windows';
+    else if (/Android/i.test(ua)) os = 'Android';
+    else if (/iPhone|iPad/i.test(ua)) os = 'iOS';
+    else if (/Mac OS/i.test(ua)) os = 'macOS';
+    else if (/Linux/i.test(ua)) os = 'Linux';
+
+    return {
+      dispositivo: `Web (${browser} / ${os})`,
+      origen: 'web',
+      ip
+    };
+  }
+
+  return {
+    dispositivo: ua ? ua.slice(0, 80) : 'Cliente API',
+    origen: 'api',
+    ip
+  };
+}
+
+function registrarLog({ tipo, accion, detalles = '', dispositivo = 'Sistema', origen = 'sistema', ip = '-' }) {
+  const ahora = new Date();
+  const entry = {
+    id: `${ahora.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: ahora.toISOString(),
+    fechaHora: ahora.toLocaleString('es-PE', { timeZone: 'America/Lima' }),
+    tipo,
+    accion,
+    detalles,
+    dispositivo,
+    origen,
+    ip
+  };
+  bitacoraLogs.unshift(entry);
+  if (bitacoraLogs.length > MAX_BITACORA_LOGS) {
+    bitacoraLogs.length = MAX_BITACORA_LOGS;
+  }
+  return entry;
+}
 
 let systemState = {
   zonas: {
@@ -50,12 +131,14 @@ function verificarSesionApp(req, res, next) {
     return res.status(401).json({ ok: false, error: 'Sesión inválida o expirada' });
   }
 
-  const expiresAt = activeSessions.get(token);
+  const session = activeSessions.get(token);
+  const expiresAt = typeof session === 'number' ? session : session.expiresAt;
   if (Date.now() > expiresAt) {
     activeSessions.delete(token);
     return res.status(401).json({ ok: false, error: 'Sesión expirada (30 min)' });
   }
 
+  req.sessionInfo = typeof session === 'number' ? detectarDispositivo(req) : session;
   next();
 }
 
@@ -100,19 +183,35 @@ app.get('/health', (req, res) => {
 });
 
 app.post('/api/auth/login', (req, res) => {
-  const { pin } = req.body;
+  const { pin, deviceInfo } = req.body || {};
+  const infoDisp = detectarDispositivo(req, deviceInfo);
+
   if (pin !== APP_PIN) {
+    registrarLog({
+      tipo: 'AUTH',
+      accion: 'Intento de acceso fallido',
+      detalles: 'PIN incorrecto ingresado',
+      ...infoDisp
+    });
     return res.status(401).json({ ok: false, error: 'PIN incorrecto' });
   }
 
   const ahora = Date.now();
-  for (const [t, exp] of activeSessions.entries()) {
+  for (const [t, session] of activeSessions.entries()) {
+    const exp = typeof session === 'number' ? session : session.expiresAt;
     if (ahora > exp) activeSessions.delete(t);
   }
 
   const token = crypto.randomBytes(24).toString('hex');
   const expiresAt = ahora + SESSION_TTL_MS;
-  activeSessions.set(token, expiresAt);
+  activeSessions.set(token, { expiresAt, ...infoDisp });
+
+  registrarLog({
+    tipo: 'AUTH',
+    accion: 'Inicio de sesión exitoso',
+    detalles: 'Sesión válida por 30 minutos',
+    ...infoDisp
+  });
 
   return res.json({
     ok: true,
@@ -124,7 +223,19 @@ app.post('/api/auth/login', (req, res) => {
 
 app.post('/api/auth/logout', (req, res) => {
   const token = req.headers['x-session-token'];
+  const session = token ? activeSessions.get(token) : null;
+  const infoDisp = session && typeof session === 'object' ? session : detectarDispositivo(req);
   if (token) activeSessions.delete(token);
+
+  registrarLog({
+    tipo: 'AUTH',
+    accion: 'Cierre de sesión',
+    detalles: 'Sesión cerrada manualmente',
+    dispositivo: infoDisp.dispositivo,
+    origen: infoDisp.origen,
+    ip: infoDisp.ip
+  });
+
   res.json({ ok: true });
 });
 
@@ -150,6 +261,14 @@ app.get('/api/state', verificarSesionApp, (req, res) => {
   });
 });
 
+app.get('/api/logs', verificarSesionApp, (req, res) => {
+  res.json({
+    ok: true,
+    logs: bitacoraLogs,
+    total: bitacoraLogs.length
+  });
+});
+
 app.post('/api/config', verificarSesionApp, (req, res) => {
   const {
     zonas,
@@ -160,30 +279,91 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     comando
   } = req.body;
 
+  const infoDisp = req.headers['x-device-info']
+    ? detectarDispositivo(req)
+    : req.sessionInfo || detectarDispositivo(req);
+  const nombresZona = { sala: 'Sala', cochera: 'Cochera', patio: 'Patio' };
+
   if (zonas) {
+    for (const z of Object.keys(zonas)) {
+      if (typeof zonas[z] === 'boolean' && systemState.zonas[z] !== zonas[z]) {
+        registrarLog({
+          tipo: 'CONFIG',
+          accion: `Zona ${nombresZona[z] || z} ${zonas[z] ? 'activada' : 'desactivada'}`,
+          detalles: `Estado anterior: ${systemState.zonas[z] ? 'Activa' : 'Inactiva'} → Nuevo: ${zonas[z] ? 'Activa' : 'Inactiva'}`,
+          dispositivo: infoDisp.dispositivo,
+          origen: infoDisp.origen,
+          ip: infoDisp.ip
+        });
+      }
+    }
     systemState.zonas = { ...systemState.zonas, ...zonas };
   }
   if (typeof modoSilencio === 'boolean') {
+    if (systemState.modoSilencio !== modoSilencio) {
+      registrarLog({
+        tipo: 'CONFIG',
+        accion: `Modo Silencio ${modoSilencio ? 'activado' : 'desactivado'}`,
+        detalles: `Modo silencio total ${modoSilencio ? 'habilitado' : 'deshabilitado'}`,
+        dispositivo: infoDisp.dispositivo,
+        origen: infoDisp.origen,
+        ip: infoDisp.ip
+      });
+    }
     systemState.modoSilencio = modoSilencio;
   }
   if (typeof sirenaEnPresencia === 'boolean') {
+    if (systemState.sirenaEnPresencia !== sirenaEnPresencia) {
+      registrarLog({
+        tipo: 'CONFIG',
+        accion: `Sirena en presencia ${sirenaEnPresencia ? 'activada' : 'desactivada'}`,
+        detalles: sirenaEnPresencia ? 'Radares dispararán sirena' : 'Radares solo enviarán notificación',
+        dispositivo: infoDisp.dispositivo,
+        origen: infoDisp.origen,
+        ip: infoDisp.ip
+      });
+    }
     systemState.sirenaEnPresencia = sirenaEnPresencia;
   }
   if (typeof duracionSirenaSeg === 'number' && duracionSirenaSeg >= 0 && duracionSirenaSeg <= 180) {
+    if (systemState.duracionSirenaSeg !== duracionSirenaSeg) {
+      registrarLog({
+        tipo: 'CONFIG',
+        accion: 'Duración de sirena modificada',
+        detalles: `${systemState.duracionSirenaSeg}s → ${duracionSirenaSeg}s`,
+        dispositivo: infoDisp.dispositivo,
+        origen: infoDisp.origen,
+        ip: infoDisp.ip
+      });
+    }
     systemState.duracionSirenaSeg = duracionSirenaSeg;
   }
   if (horarios && typeof horarios === 'object') {
     const regexHora = /^([01]\d|2[0-3]):([0-5]\d)$/;
     ['sala', 'cochera', 'patio'].forEach((z) => {
       if (horarios[z] && typeof horarios[z] === 'object') {
-        if (typeof horarios[z].activo === 'boolean') {
+        const cambios = [];
+        if (typeof horarios[z].activo === 'boolean' && systemState.horarios[z].activo !== horarios[z].activo) {
+          cambios.push(`programación ${horarios[z].activo ? 'activada' : 'desactivada'}`);
           systemState.horarios[z].activo = horarios[z].activo;
         }
-        if (typeof horarios[z].horaEncendido === 'string' && regexHora.test(horarios[z].horaEncendido)) {
+        if (typeof horarios[z].horaEncendido === 'string' && regexHora.test(horarios[z].horaEncendido) && systemState.horarios[z].horaEncendido !== horarios[z].horaEncendido) {
+          cambios.push(`encendido: ${systemState.horarios[z].horaEncendido} → ${horarios[z].horaEncendido}`);
           systemState.horarios[z].horaEncendido = horarios[z].horaEncendido;
         }
-        if (typeof horarios[z].horaApagado === 'string' && regexHora.test(horarios[z].horaApagado)) {
+        if (typeof horarios[z].horaApagado === 'string' && regexHora.test(horarios[z].horaApagado) && systemState.horarios[z].horaApagado !== horarios[z].horaApagado) {
+          cambios.push(`apagado: ${systemState.horarios[z].horaApagado} → ${horarios[z].horaApagado}`);
           systemState.horarios[z].horaApagado = horarios[z].horaApagado;
+        }
+        if (cambios.length > 0) {
+          registrarLog({
+            tipo: 'CONFIG',
+            accion: `Horario de ${nombresZona[z] || z} actualizado`,
+            detalles: cambios.join(' • '),
+            dispositivo: infoDisp.dispositivo,
+            origen: infoDisp.origen,
+            ip: infoDisp.ip
+          });
         }
       }
     });
@@ -193,6 +373,14 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     if (comando === 'APAGAR_SIRENA') {
       systemState.sirenaActiva = false;
     }
+    registrarLog({
+      tipo: 'COMANDO',
+      accion: comando === 'TEST_SIRENA' ? 'Prueba de sirena enviada' : 'Sirena apagada manualmente',
+      detalles: `Comando ${comando} encolado para ESP32`,
+      dispositivo: infoDisp.dispositivo,
+      origen: infoDisp.origen,
+      ip: infoDisp.ip
+    });
   }
 
   systemState.configVersion += 1;
@@ -286,6 +474,15 @@ app.post('/api/esp32/alert', verificarEsp32, async (req, res) => {
   if (systemState.historial.length > 30) {
     systemState.historial.pop();
   }
+
+  registrarLog({
+    tipo: 'ALERTA',
+    accion: `Alerta en ${nombreLegible}`,
+    detalles: `${evento.detalle} • ${sirenaDisparada ? 'Sirena 12V activada' : 'Solo notificación'}`,
+    dispositivo: 'ESP32 Central',
+    origen: 'esp32',
+    ip: obtenerIpCliente(req)
+  });
 
   const ahora = Date.now();
   const ultimoEnvio = ultimoEnvioPushPorZona[zona] || 0;
