@@ -1,6 +1,7 @@
 #include <esp_now.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <Preferences.h>
 
 // ==========================================
 // 1. CONFIGURACIÓN DE HARDWARE Y RED
@@ -14,9 +15,11 @@ const char* WIFI_SSID = "HUAWEI-2.4G-Jh89";
 uint8_t macCentral[] = {0xB4, 0xA6, 0x4A, 0x73, 0x50, 0xC4};
 
 // Tiempos de detección y enfriamiento (en milisegundos)
-const unsigned long TIEMPO_PRESENCIA_CONTINUA_MS = 2000; // Exige 2s de presencia continua
+int tiempoPresenciaSeg = 2;                              // Configurable desde app/web vía Central (NVS)
 const unsigned long COOLDOWN_RADAR_MS = 5000;            // 5 seg entre detecciones de radar
 const unsigned long INTERVALO_LATIDO_MS = 15000;         // 15 seg de reporte "en línea"
+
+Preferences preferences;
 
 // ==========================================
 // 2. ESTRUCTURA DE DATOS ESP-NOW
@@ -28,8 +31,15 @@ typedef struct struct_mensaje {
   bool alerta;        // true = dispara alarma, false = solo reporte
 } struct_mensaje;
 
+typedef struct struct_config_nodo {
+  int tiempoPresenciaSeg;
+} struct_config_nodo;
+
 struct_mensaje datosEnviar;
 esp_now_peer_info_t peerInfo;
+
+volatile bool hayConfigNueva = false;
+volatile int nuevoTiempoPresenciaSeg = 2;
 
 uint8_t canalActual = 1;
 volatile bool esperandoConfirmacion = false;
@@ -47,6 +57,21 @@ void onDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
 #endif
   ultimoEnvioExitoso = (status == ESP_NOW_SEND_SUCCESS);
   esperandoConfirmacion = false;
+}
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+void onDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len) {
+#else
+void onDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
+#endif
+  if (len == sizeof(struct_config_nodo)) {
+    struct_config_nodo cfg;
+    memcpy(&cfg, incomingData, sizeof(cfg));
+    if (cfg.tiempoPresenciaSeg >= 0 && cfg.tiempoPresenciaSeg <= 15) {
+      nuevoTiempoPresenciaSeg = cfg.tiempoPresenciaSeg;
+      hayConfigNueva = true;
+    }
+  }
 }
 
 // Cambia el canal del radio Wi-Fi y actualiza el peer en ESP-NOW
@@ -137,6 +162,11 @@ void setup() {
 
   pinMode(PIN_RADAR, INPUT);
 
+  preferences.begin("cochera_cfg", true);
+  tiempoPresenciaSeg = preferences.getInt("tp_coch", 2);
+  preferences.end();
+  Serial.printf("[NVS] Tiempo presencia continua Cochera: %ds\n", tiempoPresenciaSeg);
+
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
 
@@ -152,6 +182,7 @@ void setup() {
   }
 
   esp_now_register_send_cb(onDataSent);
+  esp_now_register_recv_cb(onDataRecv);
   cambiarCanal(canalInicial);
 
   Serial.println("Nodo Cochera iniciado a 80 MHz con auto-detección de canal.");
@@ -161,13 +192,25 @@ void setup() {
 void loop() {
   unsigned long ahora = millis();
 
+  if (hayConfigNueva) {
+    hayConfigNueva = false;
+    if (nuevoTiempoPresenciaSeg != tiempoPresenciaSeg) {
+      tiempoPresenciaSeg = nuevoTiempoPresenciaSeg;
+      preferences.begin("cochera_cfg", false);
+      preferences.putInt("tp_coch", tiempoPresenciaSeg);
+      preferences.end();
+      Serial.printf("[ESP-NOW] Nuevo tiempo de presencia continua: %ds (guardado en NVS)\n", tiempoPresenciaSeg);
+    }
+  }
+
   // 1. Lectura del Radar de Presencia Humana HLK-LD2410C (GPIO 26)
-  // Exige 2 segundos de presencia continua para evitar falsos disparos al pasar rápido
+  // Exige tiempoPresenciaSeg segundos de presencia continua para evitar falsos disparos
   if (digitalRead(PIN_RADAR) == HIGH) {
     if (inicioPresenciaMs == 0) {
       inicioPresenciaMs = ahora;
     }
-    if ((ahora - inicioPresenciaMs >= TIEMPO_PRESENCIA_CONTINUA_MS) &&
+    unsigned long reqMs = (unsigned long)tiempoPresenciaSeg * 1000UL;
+    if ((ahora - inicioPresenciaMs >= reqMs) &&
         (ultimoRadar == 0 || (ahora - ultimoRadar >= COOLDOWN_RADAR_MS))) {
       ultimoRadar = ahora;
       enviarEventoConAutoCanal("presencia", true);

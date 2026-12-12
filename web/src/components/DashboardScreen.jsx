@@ -22,6 +22,7 @@ const ZONAS_INFO = [
 ];
 
 const MAX_DURACION_SEG = 20;
+const MAX_PRESENCIA_CONTINUA_SEG = 10;
 
 function formatRemaining(expiresAt) {
   if (!expiresAt) return '30m';
@@ -47,6 +48,7 @@ export default function DashboardScreen({ session, onLogout }) {
     sirenaEnPresenciaZonas: { sala: false, cochera: false, patio: false },
     duracionSirenaSeg: 1,
     duracionSirenaPresenciaSeg: 1,
+    tiempoPresenciaContinuaSeg: { sala: 2, cochera: 2, patio: 2 },
     sirenaActiva: false,
     espOnline: false,
     historial: [],
@@ -55,6 +57,7 @@ export default function DashboardScreen({ session, onLogout }) {
   const [zonaHorarioSel, setZonaHorarioSel] = useState('cochera');
   const [sliderDragging, setSliderDragging] = useState(false);
   const [sliderPresenciaDragging, setSliderPresenciaDragging] = useState(false);
+  const [tpDraggingZona, setTpDraggingZona] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState('');
   const [remainingText, setRemainingText] = useState(() => formatRemaining(session?.expiresAt));
@@ -125,6 +128,29 @@ export default function DashboardScreen({ session, onLogout }) {
           duracionSirenaPresenciaSeg: sliderPresenciaDragging
             ? prev.duracionSirenaPresenciaSeg
             : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaPresenciaSeg ?? 1),
+          tiempoPresenciaContinuaSeg: {
+            sala:
+              tpDraggingZona === 'sala'
+                ? prev.tiempoPresenciaContinuaSeg.sala
+                : Math.min(
+                    MAX_PRESENCIA_CONTINUA_SEG,
+                    data.state.tiempoPresenciaContinuaSeg?.sala ?? 2
+                  ),
+            cochera:
+              tpDraggingZona === 'cochera'
+                ? prev.tiempoPresenciaContinuaSeg.cochera
+                : Math.min(
+                    MAX_PRESENCIA_CONTINUA_SEG,
+                    data.state.tiempoPresenciaContinuaSeg?.cochera ?? 2
+                  ),
+            patio:
+              tpDraggingZona === 'patio'
+                ? prev.tiempoPresenciaContinuaSeg.patio
+                : Math.min(
+                    MAX_PRESENCIA_CONTINUA_SEG,
+                    data.state.tiempoPresenciaContinuaSeg?.patio ?? 2
+                  ),
+          },
           sirenaActiva: Boolean(data.state.sirenaActiva),
           espOnline: Boolean(data.espOnline),
           historial: data.state.historial || [],
@@ -135,7 +161,7 @@ export default function DashboardScreen({ session, onLogout }) {
         onLogout();
       }
     }
-  }, [token, onLogout, sliderDragging, sliderPresenciaDragging]);
+  }, [token, onLogout, sliderDragging, sliderPresenciaDragging, tpDraggingZona]);
 
   const cargarLogs = useCallback(async () => {
     if (!token) return;
@@ -322,6 +348,19 @@ export default function DashboardScreen({ session, onLogout }) {
         tipo: 'CONFIG',
         accion: 'Duración de sirena (Presencia) modificada',
         detalles: `Nueva duración: ${segundos} seg`,
+      }
+    );
+  };
+
+  const commitTiempoPresenciaZona = (zonaKey, segundos) => {
+    const nombre = ZONAS_INFO.find((z) => z.key === zonaKey)?.nombre || zonaKey;
+    setTpDraggingZona(null);
+    updateConfig(
+      { tiempoPresenciaContinuaSeg: { [zonaKey]: segundos } },
+      {
+        tipo: 'CONFIG',
+        accion: `Tiempo de presencia continua (${nombre}) modificado`,
+        detalles: `Nuevo tiempo: ${segundos} seg`,
       }
     );
   };
@@ -687,6 +726,69 @@ export default function DashboardScreen({ session, onLogout }) {
                 Apagar Sirena
               </button>
             </div>
+          </section>
+
+          {/* Tiempo de Presencia Continua por Sensor */}
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <Clock size={18} />
+                Tiempo de Presencia Continua
+              </h2>
+            </div>
+            <p className="card-sub">
+              Segundos continuos que debe detectar cada radar antes de disparar alerta (0s = inmediato).
+            </p>
+            {ZONAS_INFO.map((z) => {
+              const val = Math.max(
+                0,
+                Math.min(MAX_PRESENCIA_CONTINUA_SEG, state.tiempoPresenciaContinuaSeg?.[z.key] ?? 2)
+              );
+              return (
+                <div key={`tp-${z.key}`} className="range-section">
+                  <div className="range-header">
+                    <span className="zone-name">{z.nombre}</span>
+                    <span
+                      className="duration-badge"
+                      style={{
+                        background: 'rgba(16, 185, 129, 0.16)',
+                        color: '#34d399',
+                      }}
+                    >
+                      {val} seg
+                    </span>
+                  </div>
+                  <input
+                    className="range-input"
+                    style={{ accentColor: '#34d399' }}
+                    type="range"
+                    min={0}
+                    max={MAX_PRESENCIA_CONTINUA_SEG}
+                    step={1}
+                    value={val}
+                    onMouseDown={() => setTpDraggingZona(z.key)}
+                    onTouchStart={() => setTpDraggingZona(z.key)}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setState((prev) => ({
+                        ...prev,
+                        tiempoPresenciaContinuaSeg: {
+                          ...prev.tiempoPresenciaContinuaSeg,
+                          [z.key]: next,
+                        },
+                      }));
+                    }}
+                    onMouseUp={(e) => commitTiempoPresenciaZona(z.key, Number(e.target.value))}
+                    onTouchEnd={(e) => commitTiempoPresenciaZona(z.key, Number(e.target.value))}
+                  />
+                  <div className="range-labels">
+                    <span>0s</span>
+                    <span>5s</span>
+                    <span>10s</span>
+                  </div>
+                </div>
+              );
+            })}
           </section>
 
           {/* Últimas Alertas */}

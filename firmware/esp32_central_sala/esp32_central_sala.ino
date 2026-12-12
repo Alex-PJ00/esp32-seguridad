@@ -58,6 +58,9 @@ bool sirenaPresenciaCochera = false;
 bool sirenaPresenciaPatio   = false;
 int  duracionSirenaSeg = 1;
 int  duracionSirenaPresenciaSeg = 1;
+int  tiempoPresenciaSalaSeg    = 2;
+int  tiempoPresenciaCocheraSeg = 2;
+int  tiempoPresenciaPatioSeg   = 2;
 
 HorarioZona horSala    = { false, 22 * 60, 6 * 60 + 30 };
 HorarioZona horCochera = { true,  22 * 60, 6 * 60 + 30 };
@@ -81,8 +84,15 @@ unsigned long ultimaPresenciaSalaMs    = 0;
 unsigned long ultimaPresenciaCocheraMs = 0;
 unsigned long ultimaPresenciaPatioMs   = 0;
 unsigned long inicioPresenciaSalaMs    = 0;
-const unsigned long TIEMPO_PRESENCIA_CONTINUA_MS = 2000; // 2s continuos para confirmar presencia
 const unsigned long COOLDOWN_PRESENCIA_MS = 15000; // Lectura / alerta de presencia cada 15s
+
+typedef struct struct_config_nodo {
+  int tiempoPresenciaSeg;
+} struct_config_nodo;
+
+volatile uint8_t ultimaMacRemota[6] = {0};
+uint8_t macCochera[6] = {0};
+bool tieneMacCochera = false;
 
 bool enviarAlertHttpPendiente = false;
 String httpZona, httpSensor, httpDetalle;
@@ -148,6 +158,9 @@ void cargarConfiguracionNVS() {
   sirenaPresenciaPatio   = preferences.getBool("sp_patio", legacySirPres);
   duracionSirenaSeg = preferences.getInt("duracion", 1);
   duracionSirenaPresenciaSeg = preferences.getInt("dur_pres", duracionSirenaSeg);
+  tiempoPresenciaSalaSeg    = preferences.getInt("tp_sala", 2);
+  tiempoPresenciaCocheraSeg = preferences.getInt("tp_coch", 2);
+  tiempoPresenciaPatioSeg   = preferences.getInt("tp_patio", 2);
 
   horSala.activo       = preferences.getBool("hs_act", false);
   horSala.minEncendido = preferences.getInt("hs_on", 22 * 60);
@@ -178,6 +191,9 @@ void guardarConfiguracionNVS() {
   preferences.putBool("sp_patio", sirenaPresenciaPatio);
   preferences.putInt("duracion", duracionSirenaSeg);
   preferences.putInt("dur_pres", duracionSirenaPresenciaSeg);
+  preferences.putInt("tp_sala", tiempoPresenciaSalaSeg);
+  preferences.putInt("tp_coch", tiempoPresenciaCocheraSeg);
+  preferences.putInt("tp_patio", tiempoPresenciaPatioSeg);
 
   preferences.putBool("hs_act", horSala.activo);
   preferences.putInt("hs_on", horSala.minEncendido);
@@ -307,19 +323,42 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
   enviarAlertHttpPendiente = true;
 }
 
+void enviarConfigANodoCochera() {
+  if (!tieneMacCochera) return;
+  esp_now_peer_info_t peerInfo = {};
+  memcpy(peerInfo.peer_addr, macCochera, 6);
+  peerInfo.channel = WiFi.channel();
+  peerInfo.encrypt = false;
+  if (esp_now_is_peer_exist(macCochera)) {
+    esp_now_mod_peer(&peerInfo);
+  } else {
+    esp_now_add_peer(&peerInfo);
+  }
+  struct_config_nodo cfg;
+  cfg.tiempoPresenciaSeg = tiempoPresenciaCocheraSeg;
+  esp_now_send(macCochera, (uint8_t *)&cfg, sizeof(cfg));
+}
+
 // ==========================================
 // CALLBACK DE RECEPCIÓN ESP-NOW
 // ==========================================
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
 void onDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len) {
-#else
-void onDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
-#endif
   if (len == sizeof(struct_mensaje_nodo)) {
+    memcpy((void*)ultimaMacRemota, info->src_addr, 6);
     memcpy((void*)&paqueteRemotoPendiente, incomingData, sizeof(struct_mensaje_nodo));
     hayPaqueteRemoto = true;
   }
 }
+#else
+void onDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
+  if (len == sizeof(struct_mensaje_nodo)) {
+    memcpy((void*)ultimaMacRemota, mac, 6);
+    memcpy((void*)&paqueteRemotoPendiente, incomingData, sizeof(struct_mensaje_nodo));
+    hayPaqueteRemoto = true;
+  }
+}
+#endif
 
 // ==========================================
 // COMUNICACIÓN HTTP CON RENDER
@@ -386,6 +425,11 @@ void sincronizarConRender() {
     docOut["duracionSirenaNvs"] = duracionSirenaSeg;
     docOut["duracionSirenaPresenciaNvs"] = duracionSirenaPresenciaSeg;
 
+    JsonObject tpObj = docOut.createNestedObject("tiempoPresenciaContinuaNvs");
+    tpObj["sala"] = tiempoPresenciaSalaSeg;
+    tpObj["cochera"] = tiempoPresenciaCocheraSeg;
+    tpObj["patio"] = tiempoPresenciaPatioSeg;
+
     JsonObject horObj = docOut.createNestedObject("horariosNvs");
     JsonObject hs = horObj.createNestedObject("sala");
     hs["activo"] = horSala.activo;
@@ -408,7 +452,7 @@ void sincronizarConRender() {
     int httpCode = http.POST(payload);
     if (httpCode == 200) {
       String respuesta = http.getString();
-      StaticJsonDocument<1024> docIn;
+      StaticJsonDocument<1536> docIn;
       DeserializationError err = deserializeJson(docIn, respuesta);
 
       if (!err && docIn["ok"]) {
@@ -429,6 +473,9 @@ void sincronizarConRender() {
                             : (docIn["sirenaEnPresencia"].is<bool>() ? docIn["sirenaEnPresencia"].as<bool>() : sirenaPresenciaPatio);
         int  nDuracion   = docIn["duracionSirenaSeg"] | duracionSirenaSeg;
         int  nDurPres    = docIn["duracionSirenaPresenciaSeg"] | duracionSirenaPresenciaSeg;
+        int  nTpSala     = docIn["tiempoPresenciaContinuaSeg"]["sala"] | tiempoPresenciaSalaSeg;
+        int  nTpCochera  = docIn["tiempoPresenciaContinuaSeg"]["cochera"] | tiempoPresenciaCocheraSeg;
+        int  nTpPatio    = docIn["tiempoPresenciaContinuaSeg"]["patio"] | tiempoPresenciaPatioSeg;
 
         bool nHsAct = docIn["horarios"]["sala"]["activo"] | horSala.activo;
         int  nHsOn  = parsearHoraAMinutos(docIn["horarios"]["sala"]["horaEncendido"], horSala.minEncendido);
@@ -446,11 +493,13 @@ void sincronizarConRender() {
                        nSilencio != modoSilencio ||
                        nSpSala != sirenaPresenciaSala || nSpCochera != sirenaPresenciaCochera || nSpPatio != sirenaPresenciaPatio ||
                        nDuracion != duracionSirenaSeg || nDurPres != duracionSirenaPresenciaSeg ||
+                       nTpSala != tiempoPresenciaSalaSeg || nTpCochera != tiempoPresenciaCocheraSeg || nTpPatio != tiempoPresenciaPatioSeg ||
                        nHsAct != horSala.activo || nHsOn != horSala.minEncendido || nHsOff != horSala.minApagado ||
                        nHcAct != horCochera.activo || nHcOn != horCochera.minEncendido || nHcOff != horCochera.minApagado ||
                        nHpAct != horPatio.activo || nHpOn != horPatio.minEncendido || nHpOff != horPatio.minApagado);
 
         if (cambio) {
+          bool cambioTpCochera = (nTpCochera != tiempoPresenciaCocheraSeg);
           zonaSala = nSala;
           zonaCochera = nCochera;
           zonaPatio = nPatio;
@@ -460,6 +509,9 @@ void sincronizarConRender() {
           sirenaPresenciaPatio = nSpPatio;
           duracionSirenaSeg = nDuracion;
           duracionSirenaPresenciaSeg = nDurPres;
+          tiempoPresenciaSalaSeg = nTpSala;
+          tiempoPresenciaCocheraSeg = nTpCochera;
+          tiempoPresenciaPatioSeg = nTpPatio;
 
           horSala    = { nHsAct, nHsOn, nHsOff };
           horCochera = { nHcAct, nHcOn, nHcOff };
@@ -467,6 +519,9 @@ void sincronizarConRender() {
 
           guardarConfiguracionNVS();
           Serial.println("[SYNC] Configuración guardada en NVS.");
+          if (cambioTpCochera) {
+            enviarConfigANodoCochera();
+          }
         }
 
         const char* comando = docIn["comando"];
@@ -537,7 +592,14 @@ void loop() {
     String z = String(msg.zona);
     String t = String(msg.tipo);
 
-    if (z == "cochera") ultimoLatidoCocheraMs = ahora;
+    if (z == "cochera") {
+      ultimoLatidoCocheraMs = ahora;
+      memcpy(macCochera, (const void*)ultimaMacRemota, 6);
+      tieneMacCochera = true;
+      if (!msg.alerta) {
+        enviarConfigANodoCochera();
+      }
+    }
     if (z == "patio")   ultimoLatidoPatioMs   = ahora;
 
     if (!msg.alerta) {
@@ -561,14 +623,15 @@ void loop() {
   }
 
   // 3. Lectura local del radar HLK-LD2410C en Puerta Principal (Sala)
-  // Exige 2 segundos de presencia continua antes de disparar (cooldown 15s)
+  // Exige tiempoPresenciaSalaSeg segundos de presencia continua (cooldown 15s)
   if (digitalRead(PIN_RADAR_SALA) == HIGH) {
     if (inicioPresenciaSalaMs == 0) {
       inicioPresenciaSalaMs = ahora;
     }
-    if ((ahora - inicioPresenciaSalaMs >= TIEMPO_PRESENCIA_CONTINUA_MS) &&
+    unsigned long reqSalaMs = (unsigned long)tiempoPresenciaSalaSeg * 1000UL;
+    if ((ahora - inicioPresenciaSalaMs >= reqSalaMs) &&
         (ultimaPresenciaSalaMs == 0 || (ahora - ultimaPresenciaSalaMs >= COOLDOWN_PRESENCIA_MS))) {
-      Serial.println("[LOCAL] Presencia continua (>=2s) detectada por radar en Puerta Principal (Sala)");
+      Serial.printf("[LOCAL] Presencia continua (>=%ds) detectada por radar en Puerta Principal (Sala)\n", tiempoPresenciaSalaSeg);
       procesarEventoSeguridad("sala", "presencia", "Presencia humana detectada en puerta principal");
     }
   } else {

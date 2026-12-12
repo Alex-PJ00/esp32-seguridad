@@ -110,6 +110,11 @@ let systemState = {
   },
   duracionSirenaSeg: 1,
   duracionSirenaPresenciaSeg: 1,
+  tiempoPresenciaContinuaSeg: {
+    sala: 2,
+    cochera: 2,
+    patio: 2
+  },
   horarios: {
     sala: { activo: false, horaEncendido: '22:00', horaApagado: '06:30' },
     cochera: { activo: true, horaEncendido: '22:00', horaApagado: '06:30' },
@@ -283,6 +288,7 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     sirenaEnPresenciaZonas,
     duracionSirenaSeg,
     duracionSirenaPresenciaSeg,
+    tiempoPresenciaContinuaSeg,
     horarios,
     comando
   } = req.body;
@@ -387,6 +393,25 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     }
     systemState.duracionSirenaPresenciaSeg = duracionSirenaPresenciaSeg;
   }
+  if (tiempoPresenciaContinuaSeg && typeof tiempoPresenciaContinuaSeg === 'object') {
+    ['sala', 'cochera', 'patio'].forEach((z) => {
+      const val = tiempoPresenciaContinuaSeg[z];
+      if (typeof val === 'number' && val >= 0 && val <= 15) {
+        const rounded = Math.round(val);
+        if (systemState.tiempoPresenciaContinuaSeg[z] !== rounded) {
+          registrarLog({
+            tipo: 'CONFIG',
+            accion: `Tiempo de presencia continua (${nombresZona[z] || z}) modificado`,
+            detalles: `${systemState.tiempoPresenciaContinuaSeg[z]}s → ${rounded}s`,
+            dispositivo: infoDisp.dispositivo,
+            origen: infoDisp.origen,
+            ip: infoDisp.ip
+          });
+        }
+        systemState.tiempoPresenciaContinuaSeg[z] = rounded;
+      }
+    });
+  }
   if (horarios && typeof horarios === 'object') {
     const regexHora = /^([01]\d|2[0-3]):([0-5]\d)$/;
     ['sala', 'cochera', 'patio'].forEach((z) => {
@@ -446,6 +471,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     sirenaEnPresenciaZonasNvs,
     duracionSirenaNvs,
     duracionSirenaPresenciaNvs,
+    tiempoPresenciaContinuaNvs,
     horariosNvs,
     inicializando
   } = req.body;
@@ -472,6 +498,13 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     if (typeof duracionSirenaNvs === 'number') systemState.duracionSirenaSeg = duracionSirenaNvs;
     if (typeof duracionSirenaPresenciaNvs === 'number') {
       systemState.duracionSirenaPresenciaSeg = duracionSirenaPresenciaNvs;
+    }
+    if (tiempoPresenciaContinuaNvs && typeof tiempoPresenciaContinuaNvs === 'object') {
+      ['sala', 'cochera', 'patio'].forEach((z) => {
+        if (typeof tiempoPresenciaContinuaNvs[z] === 'number') {
+          systemState.tiempoPresenciaContinuaSeg[z] = tiempoPresenciaContinuaNvs[z];
+        }
+      });
     }
     if (horariosNvs && typeof horariosNvs === 'object') {
       ['sala', 'cochera', 'patio'].forEach((z) => {
@@ -501,6 +534,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     sirenaEnPresenciaZonas: systemState.sirenaEnPresenciaZonas,
     duracionSirenaSeg: systemState.duracionSirenaSeg,
     duracionSirenaPresenciaSeg: systemState.duracionSirenaPresenciaSeg,
+    tiempoPresenciaContinuaSeg: systemState.tiempoPresenciaContinuaSeg,
     horarios: systemState.horarios,
     comando: systemState.comandoPendiente
   };

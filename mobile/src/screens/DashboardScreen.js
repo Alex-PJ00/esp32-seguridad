@@ -65,6 +65,7 @@ const ZONAS_INFO = [
 ];
 
 const MAX_DURACION_SEG = 20;
+const MAX_PRESENCIA_CONTINUA_SEG = 10;
 
 export default function DashboardScreen({ session, onLogout }) {
   const token = session?.token;
@@ -81,6 +82,7 @@ export default function DashboardScreen({ session, onLogout }) {
     sirenaEnPresenciaZonas: { sala: false, cochera: false, patio: false },
     duracionSirenaSeg: 1,
     duracionSirenaPresenciaSeg: 1,
+    tiempoPresenciaContinuaSeg: { sala: 2, cochera: 2, patio: 2 },
     sirenaActiva: false,
     espOnline: false,
     historial: [],
@@ -91,6 +93,7 @@ export default function DashboardScreen({ session, onLogout }) {
   const [pickerVisible, setPickerVisible] = useState(null);
   const [arrastrandoSlider, setArrastrandoSlider] = useState(false);
   const [arrastrandoSliderPresencia, setArrastrandoSliderPresencia] = useState(false);
+  const [arrastrandoTpZona, setArrastrandoTpZona] = useState(null);
 
   useEffect(() => {
     if (!token) return;
@@ -121,6 +124,29 @@ export default function DashboardScreen({ session, onLogout }) {
           duracionSirenaPresenciaSeg: arrastrandoSliderPresencia
             ? prev.duracionSirenaPresenciaSeg
             : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaPresenciaSeg ?? 1),
+          tiempoPresenciaContinuaSeg: {
+            sala:
+              arrastrandoTpZona === 'sala'
+                ? prev.tiempoPresenciaContinuaSeg.sala
+                : Math.min(
+                    MAX_PRESENCIA_CONTINUA_SEG,
+                    data.state.tiempoPresenciaContinuaSeg?.sala ?? 2
+                  ),
+            cochera:
+              arrastrandoTpZona === 'cochera'
+                ? prev.tiempoPresenciaContinuaSeg.cochera
+                : Math.min(
+                    MAX_PRESENCIA_CONTINUA_SEG,
+                    data.state.tiempoPresenciaContinuaSeg?.cochera ?? 2
+                  ),
+            patio:
+              arrastrandoTpZona === 'patio'
+                ? prev.tiempoPresenciaContinuaSeg.patio
+                : Math.min(
+                    MAX_PRESENCIA_CONTINUA_SEG,
+                    data.state.tiempoPresenciaContinuaSeg?.patio ?? 2
+                  ),
+          },
           sirenaActiva: Boolean(data.state.sirenaActiva),
           espOnline: Boolean(data.espOnline),
           historial: data.state.historial || [],
@@ -131,7 +157,7 @@ export default function DashboardScreen({ session, onLogout }) {
         onLogout();
       }
     }
-  }, [token, onLogout, arrastrandoSlider, arrastrandoSliderPresencia]);
+  }, [token, onLogout, arrastrandoSlider, arrastrandoSliderPresencia, arrastrandoTpZona]);
 
   useEffect(() => {
     cargarEstado();
@@ -274,7 +300,7 @@ export default function DashboardScreen({ session, onLogout }) {
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
-      scrollEnabled={!arrastrandoSlider && !arrastrandoSliderPresencia}
+      scrollEnabled={!arrastrandoSlider && !arrastrandoSliderPresencia && !arrastrandoTpZona}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#38bdf8" />}
     >
       {/* Cabecera */}
@@ -494,6 +520,35 @@ export default function DashboardScreen({ session, onLogout }) {
             <Text style={styles.btnText}>Apagar Sirena</Text>
           </TouchableOpacity>
         </View>
+      </View>
+
+      {/* Tiempo de Presencia Continua por Sensor */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Tiempo de Presencia Continua</Text>
+        <Text style={styles.cardSub}>
+          Segundos continuos que debe detectar el radar antes de disparar alerta (0s = inmediato).
+        </Text>
+        {ZONAS_INFO.map((z) => (
+          <DurationSlider
+            key={`tp-${z.key}`}
+            label={z.nombre}
+            value={state.tiempoPresenciaContinuaSeg?.[z.key] ?? 2}
+            maxSeconds={MAX_PRESENCIA_CONTINUA_SEG}
+            accentColor="#34d399"
+            fillColor="#059669"
+            onDragChange={(dragging) => setArrastrandoTpZona(dragging ? z.key : null)}
+            onChange={(seg) =>
+              setState((prev) => ({
+                ...prev,
+                tiempoPresenciaContinuaSeg: {
+                  ...prev.tiempoPresenciaContinuaSeg,
+                  [z.key]: seg,
+                },
+              }))
+            }
+            onCommit={(seg) => updateConfig({ tiempoPresenciaContinuaSeg: { [z.key]: seg } })}
+          />
+        ))}
       </View>
 
       {/* Historial de Alertas */}
