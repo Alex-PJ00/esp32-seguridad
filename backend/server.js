@@ -103,6 +103,11 @@ let systemState = {
   },
   modoSilencio: false,
   sirenaEnPresencia: false,
+  sirenaEnPresenciaZonas: {
+    sala: false,
+    cochera: false,
+    patio: false
+  },
   duracionSirenaSeg: 1,
   duracionSirenaPresenciaSeg: 1,
   horarios: {
@@ -275,6 +280,7 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     zonas,
     modoSilencio,
     sirenaEnPresencia,
+    sirenaEnPresenciaZonas,
     duracionSirenaSeg,
     duracionSirenaPresenciaSeg,
     horarios,
@@ -314,11 +320,30 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
     }
     systemState.modoSilencio = modoSilencio;
   }
-  if (typeof sirenaEnPresencia === 'boolean') {
+  if (sirenaEnPresenciaZonas && typeof sirenaEnPresenciaZonas === 'object') {
+    ['sala', 'cochera', 'patio'].forEach((z) => {
+      if (typeof sirenaEnPresenciaZonas[z] === 'boolean') {
+        if (systemState.sirenaEnPresenciaZonas[z] !== sirenaEnPresenciaZonas[z]) {
+          registrarLog({
+            tipo: 'CONFIG',
+            accion: `Sirena en presencia (${nombresZona[z] || z}) ${sirenaEnPresenciaZonas[z] ? 'activada' : 'desactivada'}`,
+            detalles: sirenaEnPresenciaZonas[z]
+              ? `El radar de ${nombresZona[z] || z} disparará sirena`
+              : `El radar de ${nombresZona[z] || z} solo enviará notificación`,
+            dispositivo: infoDisp.dispositivo,
+            origen: infoDisp.origen,
+            ip: infoDisp.ip
+          });
+        }
+        systemState.sirenaEnPresenciaZonas[z] = sirenaEnPresenciaZonas[z];
+      }
+    });
+    systemState.sirenaEnPresencia = Object.values(systemState.sirenaEnPresenciaZonas).some(Boolean);
+  } else if (typeof sirenaEnPresencia === 'boolean') {
     if (systemState.sirenaEnPresencia !== sirenaEnPresencia) {
       registrarLog({
         tipo: 'CONFIG',
-        accion: `Sirena en presencia ${sirenaEnPresencia ? 'activada' : 'desactivada'}`,
+        accion: `Sirena en presencia (todas las zonas) ${sirenaEnPresencia ? 'activada' : 'desactivada'}`,
         detalles: sirenaEnPresencia ? 'Radares dispararán sirena' : 'Radares solo enviarán notificación',
         dispositivo: infoDisp.dispositivo,
         origen: infoDisp.origen,
@@ -326,6 +351,11 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
       });
     }
     systemState.sirenaEnPresencia = sirenaEnPresencia;
+    systemState.sirenaEnPresenciaZonas = {
+      sala: sirenaEnPresencia,
+      cochera: sirenaEnPresencia,
+      patio: sirenaEnPresencia
+    };
   }
   if (typeof duracionSirenaSeg === 'number' && duracionSirenaSeg >= 0 && duracionSirenaSeg <= 180) {
     if (systemState.duracionSirenaSeg !== duracionSirenaSeg) {
@@ -413,6 +443,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     zonasNvs,
     modoSilencioNvs,
     sirenaEnPresenciaNvs,
+    sirenaEnPresenciaZonasNvs,
     duracionSirenaNvs,
     duracionSirenaPresenciaNvs,
     horariosNvs,
@@ -424,7 +455,20 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
   if (inicializando && zonasNvs) {
     systemState.zonas = zonasNvs;
     if (typeof modoSilencioNvs === 'boolean') systemState.modoSilencio = modoSilencioNvs;
-    if (typeof sirenaEnPresenciaNvs === 'boolean') systemState.sirenaEnPresencia = sirenaEnPresenciaNvs;
+    if (sirenaEnPresenciaZonasNvs && typeof sirenaEnPresenciaZonasNvs === 'object') {
+      systemState.sirenaEnPresenciaZonas = {
+        ...systemState.sirenaEnPresenciaZonas,
+        ...sirenaEnPresenciaZonasNvs
+      };
+      systemState.sirenaEnPresencia = Object.values(systemState.sirenaEnPresenciaZonas).some(Boolean);
+    } else if (typeof sirenaEnPresenciaNvs === 'boolean') {
+      systemState.sirenaEnPresencia = sirenaEnPresenciaNvs;
+      systemState.sirenaEnPresenciaZonas = {
+        sala: sirenaEnPresenciaNvs,
+        cochera: sirenaEnPresenciaNvs,
+        patio: sirenaEnPresenciaNvs
+      };
+    }
     if (typeof duracionSirenaNvs === 'number') systemState.duracionSirenaSeg = duracionSirenaNvs;
     if (typeof duracionSirenaPresenciaNvs === 'number') {
       systemState.duracionSirenaPresenciaSeg = duracionSirenaPresenciaNvs;
@@ -454,6 +498,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     zonas: systemState.zonas,
     modoSilencio: systemState.modoSilencio,
     sirenaEnPresencia: systemState.sirenaEnPresencia,
+    sirenaEnPresenciaZonas: systemState.sirenaEnPresenciaZonas,
     duracionSirenaSeg: systemState.duracionSirenaSeg,
     duracionSirenaPresenciaSeg: systemState.duracionSirenaPresenciaSeg,
     horarios: systemState.horarios,

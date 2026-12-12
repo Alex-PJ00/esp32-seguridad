@@ -5,8 +5,7 @@
 // ==========================================
 // 1. CONFIGURACIÓN DE HARDWARE Y RED
 // ==========================================
-#define PIN_RADAR 26   // HLK-LD2410C (pin OUT)
-#define PIN_SW420 27   // SW-420 (pin DO)
+#define PIN_RADAR 26   // HLK-LD2410C (pin OUT) — único sensor en Cochera
 
 // Nombre de tu red Wi-Fi (para detección inicial rápida)
 const char* WIFI_SSID = "HUAWEI-2.4G-Jh89";
@@ -14,10 +13,10 @@ const char* WIFI_SSID = "HUAWEI-2.4G-Jh89";
 // REEMPLAZA CON LA DIRECCIÓN MAC DE TU ESP32 CENTRAL
 uint8_t macCentral[] = {0xB4, 0xA6, 0x4A, 0x73, 0x50, 0xC4};
 
-// Tiempos de enfriamiento (cooldown) en milisegundos
-const unsigned long COOLDOWN_RADAR_MS = 5000;     // 5 seg entre detecciones de radar
-const unsigned long COOLDOWN_VIBRACION_MS = 3000; // 3 seg entre detecciones de golpe
-const unsigned long INTERVALO_LATIDO_MS = 15000;  // 15 seg de reporte "en línea"
+// Tiempos de detección y enfriamiento (en milisegundos)
+const unsigned long TIEMPO_PRESENCIA_CONTINUA_MS = 2000; // Exige 2s de presencia continua
+const unsigned long COOLDOWN_RADAR_MS = 5000;            // 5 seg entre detecciones de radar
+const unsigned long INTERVALO_LATIDO_MS = 15000;         // 15 seg de reporte "en línea"
 
 // ==========================================
 // 2. ESTRUCTURA DE DATOS ESP-NOW
@@ -37,7 +36,7 @@ volatile bool esperandoConfirmacion = false;
 volatile bool ultimoEnvioExitoso = false;
 
 unsigned long ultimoRadar = 0;
-unsigned long ultimaVibracion = 0;
+unsigned long inicioPresenciaMs = 0;
 unsigned long ultimoLatido = 0;
 
 // Callback compatible con ESP32 Arduino Core 2.x y 3.x
@@ -137,7 +136,6 @@ void setup() {
   setCpuFrequencyMhz(80);
 
   pinMode(PIN_RADAR, INPUT);
-  pinMode(PIN_SW420, INPUT);
 
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
@@ -164,22 +162,21 @@ void loop() {
   unsigned long ahora = millis();
 
   // 1. Lectura del Radar de Presencia Humana HLK-LD2410C (GPIO 26)
+  // Exige 2 segundos de presencia continua para evitar falsos disparos al pasar rápido
   if (digitalRead(PIN_RADAR) == HIGH) {
-    if (ahora - ultimoRadar >= COOLDOWN_RADAR_MS) {
+    if (inicioPresenciaMs == 0) {
+      inicioPresenciaMs = ahora;
+    }
+    if ((ahora - inicioPresenciaMs >= TIEMPO_PRESENCIA_CONTINUA_MS) &&
+        (ultimoRadar == 0 || (ahora - ultimoRadar >= COOLDOWN_RADAR_MS))) {
       ultimoRadar = ahora;
       enviarEventoConAutoCanal("presencia", true);
     }
+  } else {
+    inicioPresenciaMs = 0;
   }
 
-  // 2. Lectura del Sensor de Vibración SW-420 (GPIO 27)
-  if (digitalRead(PIN_SW420) == HIGH) {
-    if (ahora - ultimaVibracion >= COOLDOWN_VIBRACION_MS) {
-      ultimaVibracion = ahora;
-      enviarEventoConAutoCanal("vibracion", true);
-    }
-  }
-
-  // 3. Latido periódico cada 15s (mantiene sincronizado el canal aunque no haya intrusión)
+  // 2. Latido periódico cada 15s (mantiene sincronizado el canal aunque no haya intrusión)
   if (ahora - ultimoLatido >= INTERVALO_LATIDO_MS) {
     ultimoLatido = ahora;
     enviarEventoConAutoCanal("latido", false);

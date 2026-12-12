@@ -53,7 +53,9 @@ bool zonaSala          = true;
 bool zonaCochera       = true;
 bool zonaPatio         = true;
 bool modoSilencio      = false;
-bool sirenaEnPresencia = false; // false = radar solo envía notificación; true = también suena sirena
+bool sirenaPresenciaSala    = false;
+bool sirenaPresenciaCochera = false;
+bool sirenaPresenciaPatio   = false;
 int  duracionSirenaSeg = 1;
 int  duracionSirenaPresenciaSeg = 1;
 
@@ -78,6 +80,8 @@ const unsigned long COOLDOWN_VIBRACION_MS = 3000;
 unsigned long ultimaPresenciaSalaMs    = 0;
 unsigned long ultimaPresenciaCocheraMs = 0;
 unsigned long ultimaPresenciaPatioMs   = 0;
+unsigned long inicioPresenciaSalaMs    = 0;
+const unsigned long TIEMPO_PRESENCIA_CONTINUA_MS = 2000; // 2s continuos para confirmar presencia
 const unsigned long COOLDOWN_PRESENCIA_MS = 15000; // Lectura / alerta de presencia cada 15s
 
 bool enviarAlertHttpPendiente = false;
@@ -138,7 +142,10 @@ void cargarConfiguracionNVS() {
   zonaCochera       = preferences.getBool("z_cochera", true);
   zonaPatio         = preferences.getBool("z_patio", true);
   modoSilencio      = preferences.getBool("silencio", false);
-  sirenaEnPresencia = preferences.getBool("sir_pres", false);
+  bool legacySirPres     = preferences.getBool("sir_pres", false);
+  sirenaPresenciaSala    = preferences.getBool("sp_sala", legacySirPres);
+  sirenaPresenciaCochera = preferences.getBool("sp_coch", legacySirPres);
+  sirenaPresenciaPatio   = preferences.getBool("sp_patio", legacySirPres);
   duracionSirenaSeg = preferences.getInt("duracion", 1);
   duracionSirenaPresenciaSeg = preferences.getInt("dur_pres", duracionSirenaSeg);
 
@@ -155,8 +162,9 @@ void cargarConfiguracionNVS() {
   horPatio.minApagado   = preferences.getInt("hp_off", 6 * 60);
   preferences.end();
 
-  Serial.printf("[NVS] Cargado -> Duracion:%ds | SirenaPresencia:%d | HorCochera:%d\n",
-                duracionSirenaSeg, sirenaEnPresencia, horCochera.activo);
+  Serial.printf("[NVS] Cargado -> DurSW:%ds | DurPres:%ds | SirPres(S/C/P):%d/%d/%d | HorCochera:%d\n",
+                duracionSirenaSeg, duracionSirenaPresenciaSeg,
+                sirenaPresenciaSala, sirenaPresenciaCochera, sirenaPresenciaPatio, horCochera.activo);
 }
 
 void guardarConfiguracionNVS() {
@@ -165,7 +173,9 @@ void guardarConfiguracionNVS() {
   preferences.putBool("z_cochera", zonaCochera);
   preferences.putBool("z_patio", zonaPatio);
   preferences.putBool("silencio", modoSilencio);
-  preferences.putBool("sir_pres", sirenaEnPresencia);
+  preferences.putBool("sp_sala", sirenaPresenciaSala);
+  preferences.putBool("sp_coch", sirenaPresenciaCochera);
+  preferences.putBool("sp_patio", sirenaPresenciaPatio);
   preferences.putInt("duracion", duracionSirenaSeg);
   preferences.putInt("dur_pres", duracionSirenaPresenciaSeg);
 
@@ -274,8 +284,13 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
 
   // Decidir si dispara sirena física o solo envía notificación
   bool disparoFisico = false;
+  bool sirenaPresenciaZona = false;
+  if (z == "sala")         sirenaPresenciaZona = sirenaPresenciaSala;
+  else if (z == "cochera") sirenaPresenciaZona = sirenaPresenciaCochera;
+  else if (z == "patio")   sirenaPresenciaZona = sirenaPresenciaPatio;
+
   int duracionAUsar = esPresencia ? duracionSirenaPresenciaSeg : duracionSirenaSeg;
-  bool permitirSirena = !modoSilencio && (!esPresencia || sirenaEnPresencia) && (duracionAUsar > 0);
+  bool permitirSirena = !modoSilencio && (!esPresencia || sirenaPresenciaZona) && (duracionAUsar > 0);
 
   if (permitirSirena) {
     bool usarIntermitencia = (z == "cochera");
@@ -363,7 +378,11 @@ void sincronizarConRender() {
     zonasObj["cochera"] = zonaCochera;
     zonasObj["patio"] = zonaPatio;
     docOut["modoSilencioNvs"] = modoSilencio;
-    docOut["sirenaEnPresenciaNvs"] = sirenaEnPresencia;
+    JsonObject sirPresObj = docOut.createNestedObject("sirenaEnPresenciaZonasNvs");
+    sirPresObj["sala"] = sirenaPresenciaSala;
+    sirPresObj["cochera"] = sirenaPresenciaCochera;
+    sirPresObj["patio"] = sirenaPresenciaPatio;
+    docOut["sirenaEnPresenciaNvs"] = (sirenaPresenciaSala || sirenaPresenciaCochera || sirenaPresenciaPatio);
     docOut["duracionSirenaNvs"] = duracionSirenaSeg;
     docOut["duracionSirenaPresenciaNvs"] = duracionSirenaPresenciaSeg;
 
@@ -399,7 +418,15 @@ void sincronizarConRender() {
         bool nCochera    = docIn["zonas"]["cochera"] | zonaCochera;
         bool nPatio      = docIn["zonas"]["patio"] | zonaPatio;
         bool nSilencio   = docIn["modoSilencio"] | modoSilencio;
-        bool nSirPres    = docIn["sirenaEnPresencia"] | sirenaEnPresencia;
+        bool nSpSala    = docIn["sirenaEnPresenciaZonas"]["sala"].is<bool>()
+                            ? docIn["sirenaEnPresenciaZonas"]["sala"].as<bool>()
+                            : (docIn["sirenaEnPresencia"].is<bool>() ? docIn["sirenaEnPresencia"].as<bool>() : sirenaPresenciaSala);
+        bool nSpCochera = docIn["sirenaEnPresenciaZonas"]["cochera"].is<bool>()
+                            ? docIn["sirenaEnPresenciaZonas"]["cochera"].as<bool>()
+                            : (docIn["sirenaEnPresencia"].is<bool>() ? docIn["sirenaEnPresencia"].as<bool>() : sirenaPresenciaCochera);
+        bool nSpPatio   = docIn["sirenaEnPresenciaZonas"]["patio"].is<bool>()
+                            ? docIn["sirenaEnPresenciaZonas"]["patio"].as<bool>()
+                            : (docIn["sirenaEnPresencia"].is<bool>() ? docIn["sirenaEnPresencia"].as<bool>() : sirenaPresenciaPatio);
         int  nDuracion   = docIn["duracionSirenaSeg"] | duracionSirenaSeg;
         int  nDurPres    = docIn["duracionSirenaPresenciaSeg"] | duracionSirenaPresenciaSeg;
 
@@ -416,7 +443,8 @@ void sincronizarConRender() {
         int  nHpOff = parsearHoraAMinutos(docIn["horarios"]["patio"]["horaApagado"], horPatio.minApagado);
 
         bool cambio = (nSala != zonaSala || nCochera != zonaCochera || nPatio != zonaPatio ||
-                       nSilencio != modoSilencio || nSirPres != sirenaEnPresencia ||
+                       nSilencio != modoSilencio ||
+                       nSpSala != sirenaPresenciaSala || nSpCochera != sirenaPresenciaCochera || nSpPatio != sirenaPresenciaPatio ||
                        nDuracion != duracionSirenaSeg || nDurPres != duracionSirenaPresenciaSeg ||
                        nHsAct != horSala.activo || nHsOn != horSala.minEncendido || nHsOff != horSala.minApagado ||
                        nHcAct != horCochera.activo || nHcOn != horCochera.minEncendido || nHcOff != horCochera.minApagado ||
@@ -427,7 +455,9 @@ void sincronizarConRender() {
           zonaCochera = nCochera;
           zonaPatio = nPatio;
           modoSilencio = nSilencio;
-          sirenaEnPresencia = nSirPres;
+          sirenaPresenciaSala = nSpSala;
+          sirenaPresenciaCochera = nSpCochera;
+          sirenaPresenciaPatio = nSpPatio;
           duracionSirenaSeg = nDuracion;
           duracionSirenaPresenciaSeg = nDurPres;
 
@@ -530,12 +560,19 @@ void loop() {
     }
   }
 
-  // 3. Lectura local del radar HLK-LD2410C en Puerta Principal (Sala) cada 15s
+  // 3. Lectura local del radar HLK-LD2410C en Puerta Principal (Sala)
+  // Exige 2 segundos de presencia continua antes de disparar (cooldown 15s)
   if (digitalRead(PIN_RADAR_SALA) == HIGH) {
-    if (ultimaPresenciaSalaMs == 0 || (ahora - ultimaPresenciaSalaMs >= COOLDOWN_PRESENCIA_MS)) {
-      Serial.println("[LOCAL] Presencia detectada por radar en Puerta Principal (Sala)");
+    if (inicioPresenciaSalaMs == 0) {
+      inicioPresenciaSalaMs = ahora;
+    }
+    if ((ahora - inicioPresenciaSalaMs >= TIEMPO_PRESENCIA_CONTINUA_MS) &&
+        (ultimaPresenciaSalaMs == 0 || (ahora - ultimaPresenciaSalaMs >= COOLDOWN_PRESENCIA_MS))) {
+      Serial.println("[LOCAL] Presencia continua (>=2s) detectada por radar en Puerta Principal (Sala)");
       procesarEventoSeguridad("sala", "presencia", "Presencia humana detectada en puerta principal");
     }
+  } else {
+    inicioPresenciaSalaMs = 0;
   }
 
   // 4. Control de tiempo y patrón (continuo o intermitente) de la sirena

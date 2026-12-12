@@ -16,9 +16,9 @@ import { getDeviceLabel } from '../utils/device';
 import AuditLogPanel from './AuditLogPanel';
 
 const ZONAS_INFO = [
-  { key: 'sala', nombre: 'Puerta Principal (Sala)', sub: 'Radar humano + SW-420 (Central)' },
-  { key: 'cochera', nombre: 'Cochera', sub: 'Radar humano + SW-420 (ESP-NOW)' },
-  { key: 'patio', nombre: 'Patio', sub: 'Radar humano + SW-420 (ESP-NOW)' },
+  { key: 'sala', nombre: 'Puerta Principal (Sala)', sub: 'Radar humano (>=2s) + SW-420 (Central)' },
+  { key: 'cochera', nombre: 'Cochera', sub: 'Solo radar humano HLK-LD2410C >=2s (ESP-NOW)' },
+  { key: 'patio', nombre: 'Patio', sub: 'Radar humano (>=2s) + SW-420 (ESP-NOW)' },
 ];
 
 const MAX_DURACION_SEG = 20;
@@ -44,7 +44,7 @@ export default function DashboardScreen({ session, onLogout }) {
     },
     horariosActivosAhora: { sala: true, cochera: true, patio: true },
     modoSilencio: false,
-    sirenaEnPresencia: false,
+    sirenaEnPresenciaZonas: { sala: false, cochera: false, patio: false },
     duracionSirenaSeg: 1,
     duracionSirenaPresenciaSeg: 1,
     sirenaActiva: false,
@@ -114,7 +114,11 @@ export default function DashboardScreen({ session, onLogout }) {
           horarios: data.state.horarios || prev.horarios,
           horariosActivosAhora: data.state.horariosActivosAhora || prev.horariosActivosAhora,
           modoSilencio: Boolean(data.state.modoSilencio),
-          sirenaEnPresencia: Boolean(data.state.sirenaEnPresencia),
+          sirenaEnPresenciaZonas: data.state.sirenaEnPresenciaZonas || {
+            sala: Boolean(data.state.sirenaEnPresencia),
+            cochera: Boolean(data.state.sirenaEnPresencia),
+            patio: Boolean(data.state.sirenaEnPresencia),
+          },
           duracionSirenaSeg: sliderDragging
             ? prev.duracionSirenaSeg
             : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
@@ -240,14 +244,23 @@ export default function DashboardScreen({ session, onLogout }) {
     );
   };
 
-  const toggleSirenaEnPresencia = (valor) => {
-    setState((prev) => ({ ...prev, sirenaEnPresencia: valor }));
+  const toggleSirenaEnPresenciaZona = (zonaKey, valor) => {
+    const nombre = ZONAS_INFO.find((z) => z.key === zonaKey)?.nombre || zonaKey;
+    setState((prev) => ({
+      ...prev,
+      sirenaEnPresenciaZonas: {
+        ...prev.sirenaEnPresenciaZonas,
+        [zonaKey]: valor,
+      },
+    }));
     updateConfig(
-      { sirenaEnPresencia: valor },
+      { sirenaEnPresenciaZonas: { [zonaKey]: valor } },
       {
         tipo: 'CONFIG',
-        accion: `Sirena en presencia ${valor ? 'activada' : 'desactivada'}`,
-        detalles: valor ? 'Radares dispararán sirena' : 'Radares solo enviarán notificación',
+        accion: `Sirena en presencia (${nombre}) ${valor ? 'activada' : 'desactivada'}`,
+        detalles: valor
+          ? `El radar de ${nombre} disparará sirena`
+          : `El radar de ${nombre} solo enviará notificación`,
       }
     );
   };
@@ -349,6 +362,7 @@ export default function DashboardScreen({ session, onLogout }) {
     0,
     Math.min(MAX_DURACION_SEG, state.duracionSirenaPresenciaSeg)
   );
+  const anyPresenciaSirenaActiva = Object.values(state.sirenaEnPresenciaZonas || {}).some(Boolean);
   const logsToDisplay = serverLogsSupported ? serverLogs : localFallbackLogs;
 
   return (
@@ -549,23 +563,38 @@ export default function DashboardScreen({ session, onLogout }) {
                 </label>
               </div>
 
-              <div className="zone-item">
-                <div>
-                  <div className="zone-name">Sirena con sensor de presencia</div>
-                  <div className="zone-sub">
-                    {state.sirenaEnPresencia
-                      ? 'Activada: suena sirena y envía notificación'
-                      : 'Apagada: los radares solo envían notificación'}
-                  </div>
+              <div className="range-section" style={{ marginTop: 0 }}>
+                <div className="zone-name" style={{ marginBottom: 4 }}>
+                  Sirena con sensor de presencia (por zona)
                 </div>
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={state.sirenaEnPresencia}
-                    onChange={(e) => toggleSirenaEnPresencia(e.target.checked)}
-                  />
-                  <span className="slider-toggle" />
-                </label>
+                <div className="zone-sub" style={{ marginBottom: 10 }}>
+                  Activa la sirena por radar solo en las zonas que elijas; las demás solo envían notificación.
+                </div>
+                <div className="zone-list">
+                  {ZONAS_INFO.map((z) => {
+                    const activa = Boolean(state.sirenaEnPresenciaZonas?.[z.key]);
+                    return (
+                      <div key={`pres-${z.key}`} className={`zone-item ${activa ? 'active' : ''}`}>
+                        <div>
+                          <div className="zone-name">{z.nombre}</div>
+                          <div className="zone-sub">
+                            {activa
+                              ? 'Activada: suena sirena y envía notificación'
+                              : 'Solo notificación (sin sirena)'}
+                          </div>
+                        </div>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            checked={activa}
+                            onChange={(e) => toggleSirenaEnPresenciaZona(z.key, e.target.checked)}
+                          />
+                          <span className="slider-toggle" />
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -601,15 +630,15 @@ export default function DashboardScreen({ session, onLogout }) {
 
             <div
               className="range-section"
-              style={{ opacity: state.sirenaEnPresencia ? 1 : 0.65 }}
+              style={{ opacity: anyPresenciaSirenaActiva ? 1 : 0.65 }}
             >
               <div className="range-header">
                 <div>
                   <span className="zone-name">Duración Sirena (Presencia / Radar)</span>
                   <div className="zone-sub">
-                    {state.sirenaEnPresencia
-                      ? 'Tiempo de sonido al detectar presencia humana'
-                      : 'Se aplicará cuando actives "Sirena con sensor de presencia"'}
+                    {anyPresenciaSirenaActiva
+                      ? 'Tiempo de sonido en zonas con sirena por presencia activa'
+                      : 'Activa al menos una zona de presencia arriba para usarla'}
                   </div>
                 </div>
                 <span

@@ -59,9 +59,9 @@ async function registrarPushTokenEnServidor(sessionToken) {
 }
 
 const ZONAS_INFO = [
-  { key: 'sala', nombre: 'Puerta Principal (Sala)', sub: 'Radar humano + SW-420 (Central)' },
-  { key: 'cochera', nombre: 'Cochera', sub: 'Radar humano + SW-420 (ESP-NOW)' },
-  { key: 'patio', nombre: 'Patio', sub: 'Radar humano + SW-420 (ESP-NOW)' },
+  { key: 'sala', nombre: 'Puerta Principal (Sala)', sub: 'Radar humano (>=2s) + SW-420 (Central)' },
+  { key: 'cochera', nombre: 'Cochera', sub: 'Solo radar humano HLK-LD2410C >=2s (ESP-NOW)' },
+  { key: 'patio', nombre: 'Patio', sub: 'Radar humano (>=2s) + SW-420 (ESP-NOW)' },
 ];
 
 const MAX_DURACION_SEG = 20;
@@ -78,7 +78,7 @@ export default function DashboardScreen({ session, onLogout }) {
     },
     horariosActivosAhora: { sala: true, cochera: true, patio: true },
     modoSilencio: false,
-    sirenaEnPresencia: false,
+    sirenaEnPresenciaZonas: { sala: false, cochera: false, patio: false },
     duracionSirenaSeg: 1,
     duracionSirenaPresenciaSeg: 1,
     sirenaActiva: false,
@@ -110,7 +110,11 @@ export default function DashboardScreen({ session, onLogout }) {
           horarios: data.state.horarios || prev.horarios,
           horariosActivosAhora: data.state.horariosActivosAhora || prev.horariosActivosAhora,
           modoSilencio: Boolean(data.state.modoSilencio),
-          sirenaEnPresencia: Boolean(data.state.sirenaEnPresencia),
+          sirenaEnPresenciaZonas: data.state.sirenaEnPresenciaZonas || {
+            sala: Boolean(data.state.sirenaEnPresencia),
+            cochera: Boolean(data.state.sirenaEnPresencia),
+            patio: Boolean(data.state.sirenaEnPresencia),
+          },
           duracionSirenaSeg: arrastrandoSlider
             ? prev.duracionSirenaSeg
             : Math.min(MAX_DURACION_SEG, data.state.duracionSirenaSeg ?? 1),
@@ -185,9 +189,15 @@ export default function DashboardScreen({ session, onLogout }) {
     updateConfig({ modoSilencio: valor });
   };
 
-  const toggleSirenaEnPresencia = (valor) => {
-    setState((prev) => ({ ...prev, sirenaEnPresencia: valor }));
-    updateConfig({ sirenaEnPresencia: valor });
+  const toggleSirenaEnPresenciaZona = (zonaKey, valor) => {
+    setState((prev) => ({
+      ...prev,
+      sirenaEnPresenciaZonas: {
+        ...prev.sirenaEnPresenciaZonas,
+        [zonaKey]: valor,
+      },
+    }));
+    updateConfig({ sirenaEnPresenciaZonas: { [zonaKey]: valor } });
   };
 
   const toggleHorarioZona = (valor) => {
@@ -418,21 +428,32 @@ export default function DashboardScreen({ session, onLogout }) {
           />
         </View>
 
-        <View style={styles.zoneRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.zoneName}>Sirena con sensor de presencia</Text>
-            <Text style={styles.zoneSub}>
-              {state.sirenaEnPresencia
-                ? 'Activada: suena sirena y envía notificación'
-                : 'Apagada: los radares solo envían notificación'}
-            </Text>
-          </View>
-          <Switch
-            value={state.sirenaEnPresencia}
-            onValueChange={toggleSirenaEnPresencia}
-            trackColor={{ false: '#334155', true: '#0284c7' }}
-            thumbColor={state.sirenaEnPresencia ? '#38bdf8' : '#94a3b8'}
-          />
+        <View style={styles.durationSection}>
+          <Text style={styles.zoneName}>Sirena con sensor de presencia (por zona)</Text>
+          <Text style={[styles.zoneSub, { marginBottom: 6 }]}>
+            Activa la sirena física por radar solo en las zonas que elijas; las demás solo envían notificación.
+          </Text>
+          {ZONAS_INFO.map((z) => {
+            const activa = Boolean(state.sirenaEnPresenciaZonas?.[z.key]);
+            return (
+              <View key={`pres-${z.key}`} style={styles.zoneRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.zoneName}>{z.nombre}</Text>
+                  <Text style={styles.zoneSub}>
+                    {activa
+                      ? 'Activada: suena sirena y envía notificación'
+                      : 'Solo notificación (sin sirena)'}
+                  </Text>
+                </View>
+                <Switch
+                  value={activa}
+                  onValueChange={(val) => toggleSirenaEnPresenciaZona(z.key, val)}
+                  trackColor={{ false: '#334155', true: '#0284c7' }}
+                  thumbColor={activa ? '#38bdf8' : '#94a3b8'}
+                />
+              </View>
+            );
+          })}
         </View>
 
         {/* Barras de Duración Independientes (0s a 20s) */}
@@ -451,15 +472,15 @@ export default function DashboardScreen({ session, onLogout }) {
         <DurationSlider
           label="Duración Sirena (Presencia / Radar)"
           subtitle={
-            state.sirenaEnPresencia
-              ? 'Tiempo de sonido al detectar presencia humana'
-              : 'Se aplicará cuando actives "Sirena con sensor de presencia"'
+            Object.values(state.sirenaEnPresenciaZonas || {}).some(Boolean)
+              ? 'Tiempo de sonido en zonas con sirena por presencia activa'
+              : 'Activa al menos una zona de presencia arriba para usarla'
           }
           value={state.duracionSirenaPresenciaSeg}
           maxSeconds={MAX_DURACION_SEG}
           accentColor="#fbbf24"
           fillColor="#d97706"
-          disabled={!state.sirenaEnPresencia}
+          disabled={!Object.values(state.sirenaEnPresenciaZonas || {}).some(Boolean)}
           onDragChange={setArrastrandoSliderPresencia}
           onChange={(seg) => setState((prev) => ({ ...prev, duracionSirenaPresenciaSeg: seg }))}
           onCommit={(seg) => updateConfig({ duracionSirenaPresenciaSeg: seg })}
