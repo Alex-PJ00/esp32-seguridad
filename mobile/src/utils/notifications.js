@@ -3,14 +3,31 @@ import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 
+export const ALARM_CHANNEL_ID = 'alarma_security_home_v2';
+export const ALARM_SOUND_FILE = 'security_home.mp3';
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
+    shouldShowAlert: true,
     shouldShowBanner: true,
     shouldShowList: true,
     shouldPlaySound: true,
     shouldSetBadge: true,
   }),
 });
+
+export async function setupNotificationChannelAsync() {
+  if (Platform.OS !== 'android') return;
+  await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
+    name: 'Alertas Security Home',
+    importance: Notifications.AndroidImportance.MAX,
+    sound: ALARM_SOUND_FILE,
+    enableVibrate: true,
+    vibrationPattern: [0, 300, 200, 300],
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    lightColor: '#EF4444',
+  });
+}
 
 export async function registerForPushNotificationsAsync() {
   // En Expo Go (Android) las notificaciones push remotas requieren un Development Build / APK
@@ -23,15 +40,7 @@ export async function registerForPushNotificationsAsync() {
   }
 
   try {
-    if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync('alarmas', {
-        name: 'Alertas de Seguridad',
-        importance: Notifications.AndroidImportance.MAX,
-        vibrationPattern: [0, 300, 200, 300],
-        lightColor: '#EF4444',
-        sound: 'default',
-      });
-    }
+    await setupNotificationChannelAsync();
 
     if (!Device.isDevice) {
       return null;

@@ -20,7 +20,7 @@ const char* ESP_API_KEY   = "esp32_trujillo_2026";
 
 const char* DVR_IP        = "192.168.18.38";
 const char* DVR_USER      = "admin";
-const char* DVR_PASS      = "CAMBIAR_CLAVE_DVR";
+const char* DVR_PASS      = "Hik12345";
 const size_t MAX_CAPTURE_BYTES = 130 * 1024; // Límite de 130 KB para proteger RAM del ESP32
 
 // ==========================================
@@ -329,10 +329,14 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
   httpSensor = s;
   httpDetalle = String(detalle);
   httpSirenaDisparada = disparoFisico;
-  httpAlertaId = String(millis()) + "-" + String(random(1000, 9999));
+  if (z == "sala" && s == "vibracion") {
+    httpAlertaId = "sala-vib-" + String(millis());
+  } else {
+    httpAlertaId = String(millis()) + "-" + String(random(1000, 9999));
+  }
   enviarAlertHttpPendiente = true;
 
-  if (z == "sala" && esPresencia) {
+  if (z == "sala" && (esPresencia || s == "vibracion")) {
     capturaAlertaId = httpAlertaId;
     capturarDvrPendiente = true;
   }

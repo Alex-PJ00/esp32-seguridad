@@ -17,26 +17,12 @@ import Constants from 'expo-constants';
 import { apiRequest } from '../config/api';
 import DurationSlider from '../components/DurationSlider';
 import AlertItem from '../components/AlertItem';
-
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
+import { ALARM_CHANNEL_ID, setupNotificationChannelAsync } from '../utils/notifications';
 
 async function registrarPushTokenEnServidor(sessionToken) {
   if (!Device.isDevice) return;
 
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('alertas-alarma', {
-      name: 'Alertas de Seguridad',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 300, 200, 300],
-      sound: 'default',
-    });
-  }
+  await setupNotificationChannelAsync();
 
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus = existingStatus;
@@ -48,15 +34,37 @@ async function registrarPushTokenEnServidor(sessionToken) {
 
   const projectId =
     Constants?.expoConfig?.extra?.eas?.projectId ?? Constants?.easConfig?.projectId;
-  const pushTokenData = await Notifications.getExpoPushTokenAsync(
-    projectId ? { projectId } : undefined
-  );
+  let expoToken = null;
+  let fcmToken = null;
 
-  await apiRequest('/api/push-token', {
-    method: 'POST',
-    token: sessionToken,
-    body: { token: pushTokenData.data },
-  });
+  try {
+    const pushTokenData = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+    expoToken = pushTokenData?.data || null;
+  } catch (err) {
+    console.log('Aviso Expo Push Token:', err.message);
+  }
+
+  try {
+    const deviceTokenData = await Notifications.getDevicePushTokenAsync();
+    if (deviceTokenData?.data && typeof deviceTokenData.data === 'string') {
+      fcmToken = deviceTokenData.data;
+    }
+  } catch (err) {
+    console.log('Aviso Device FCM Token:', err.message);
+  }
+
+  if (expoToken || fcmToken) {
+    await apiRequest('/api/push-token', {
+      method: 'POST',
+      token: sessionToken,
+      body: {
+        ...(expoToken ? { token: expoToken } : {}),
+        ...(fcmToken ? { fcmToken } : {}),
+      },
+    });
+  }
 }
 
 const ZONAS_INFO = [
@@ -101,6 +109,15 @@ export default function DashboardScreen({ session, onLogout }) {
     registrarPushTokenEnServidor(token).catch((err) => {
       console.log('Error registrando push token:', err.message);
     });
+
+    const subscription = Notifications.addNotificationReceivedListener((notification) => {
+      const trigger = notification?.request?.trigger;
+      if (Platform.OS === 'android' && trigger?.channelId !== ALARM_CHANNEL_ID) {
+        setupNotificationChannelAsync().catch(() => {});
+      }
+    });
+
+    return () => subscription.remove();
   }, [token]);
 
   const cargarEstado = useCallback(async () => {

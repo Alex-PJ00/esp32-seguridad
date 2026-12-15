@@ -30,7 +30,14 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/security_home.mp3"
+          ]
+        }
+      ],
       "@react-native-community/datetimepicker"
     ],
     "extra": {

@@ -223,8 +223,8 @@ async function enviarNotificacionPush(titulo, cuerpo, datosExtra = {}, imageUrl 
       android: {
         priority: 'high',
         notification: {
-          channelId: 'alertas-alarma',
-          sound: 'default',
+          channelId: 'alarma_security_home_v2',
+          sound: 'security_home',
           ...(imageUrl ? { imageUrl } : {})
         }
       },
@@ -242,9 +242,9 @@ async function enviarNotificacionPush(titulo, cuerpo, datosExtra = {}, imageUrl 
 
   const mensajes = Array.from(expoPushTokens).map((token) => ({
     to: token,
-    sound: 'default',
+    sound: 'security_home.mp3',
     priority: 'high',
-    channelId: 'alertas-alarma',
+    channelId: 'alarma_security_home_v2',
     title: titulo,
     body: cuerpo,
     ...(imageUrl ? { richContent: { image: imageUrl } } : {}),
@@ -693,7 +693,7 @@ app.post('/api/esp32/alert', verificarEsp32, async (req, res) => {
 
   if (ahora - ultimoEnvio > COOLDOWN_PUSH_MS) {
     ultimoEnvioPushPorZona[zona] = ahora;
-    const esperaFotoSala = zona === 'sala' && esPresencia && Boolean(alertaId);
+    const esperaFotoSala = zona === 'sala' && (esPresencia || sensor === 'vibracion') && Boolean(alertaId);
 
     if (esperaFotoSala) {
       // Esperar brevemente la captura del canal 502 para enviar una sola notificación con foto
@@ -766,13 +766,22 @@ app.post(
     if (canal === '502' && (!alertaId || !alertasPushEnviado.has(alertaId))) {
       if (alertaId) alertasPushEnviado.add(alertaId);
       const nombreLegible = zona === 'sala' ? 'Puerta Principal (Sala)' : zona;
-      const detalle = eventoAsociado?.detalle || 'Presencia humana detectada';
+      const esVib = eventoAsociado?.sensor === 'vibracion' || (alertaId && alertaId.includes('-vib-'));
+      const tituloPush =
+        zona === 'sala'
+          ? esVib
+            ? '🚨 Vibración / Golpe detectado en Sala'
+            : '🚨 Presencia en Sala'
+          : `🚨 Alerta en ${nombreLegible}`;
+      const detalle =
+        eventoAsociado?.detalle ||
+        (esVib ? 'Vibración / golpe en puerta principal' : 'Presencia humana detectada');
       const estadoSirenaTexto = eventoAsociado?.sirenaDisparada
         ? '🔊 Sirena activada'
         : '📲 Solo notificación';
 
       await enviarNotificacionPush(
-        `🚨 Alerta en ${nombreLegible}`,
+        tituloPush,
         `${detalle} • ${estadoSirenaTexto}`,
         eventoAsociado || { id: alertaId, zona, canal, imageUrl: url },
         url
