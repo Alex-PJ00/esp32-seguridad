@@ -292,7 +292,61 @@ export default function AuditLogPanel({ logs, serverLogsSupported }) {
                     <span className={`badge-tipo badge-${log.tipo}`}>{log.tipo}</span>
                   </td>
                   <td style={{ fontWeight: 600 }}>{log.accion}</td>
-                  <td style={{ color: '#cbd5e1' }}>{log.detalles || '—'}</td>
+                  <td style={{ color: '#cbd5e1' }}>
+                    <div>{log.detalles || '—'}</div>
+                    {Array.isArray(log.imagenes) && log.imagenes.length > 0 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          gap: 8,
+                          marginTop: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        {log.imagenes.map((img, idx) => (
+                          <a
+                            key={`${img.canal}-${idx}`}
+                            href={img.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Abrir captura canal ${img.canal} en tamaño completo`}
+                            style={{
+                              display: 'inline-flex',
+                              flexDirection: 'column',
+                              textDecoration: 'none',
+                              background: '#0b1324',
+                              border: '1px solid #334155',
+                              borderRadius: 8,
+                              overflow: 'hidden',
+                              width: 112,
+                            }}
+                          >
+                            <img
+                              src={img.url}
+                              alt={`Canal ${img.canal}`}
+                              style={{
+                                width: '100%',
+                                height: 68,
+                                objectFit: 'cover',
+                                display: 'block',
+                              }}
+                            />
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                color: '#38bdf8',
+                                textAlign: 'center',
+                                padding: '3px 6px',
+                              }}
+                            >
+                              Cam {img.canal}
+                            </span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     <span className="device-cell">
                       {renderOriginIcon(log.origen)}

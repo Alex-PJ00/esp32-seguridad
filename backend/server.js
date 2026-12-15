@@ -3,6 +3,25 @@ const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 
+let firebaseMessaging = null;
+try {
+  const admin = require('firebase-admin');
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+    if (!admin.apps.length) {
+      admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+    }
+    firebaseMessaging = admin.messaging();
+  } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    if (!admin.apps.length) {
+      admin.initializeApp({ credential: admin.credential.applicationDefault() });
+    }
+    firebaseMessaging = admin.messaging();
+  }
+} catch (err) {
+  console.warn('Firebase Admin no inicializado:', err.message);
+}
+
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -75,7 +94,16 @@ function detectarDispositivo(req, explicitDevice) {
   };
 }
 
-function registrarLog({ tipo, accion, detalles = '', dispositivo = 'Sistema', origen = 'sistema', ip = '-' }) {
+function registrarLog({
+  tipo,
+  accion,
+  detalles = '',
+  dispositivo = 'Sistema',
+  origen = 'sistema',
+  ip = '-',
+  alertaId = null,
+  imagenes = null
+}) {
   const ahora = new Date();
   const entry = {
     id: `${ahora.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -88,6 +116,8 @@ function registrarLog({ tipo, accion, detalles = '', dispositivo = 'Sistema', or
     origen,
     ip
   };
+  if (alertaId) entry.alertaId = String(alertaId);
+  if (Array.isArray(imagenes)) entry.imagenes = imagenes;
   bitacoraLogs.unshift(entry);
   if (bitacoraLogs.length > MAX_BITACORA_LOGS) {
     bitacoraLogs.length = MAX_BITACORA_LOGS;
@@ -133,8 +163,20 @@ let systemState = {
 };
 
 const expoPushTokens = new Set();
+const fcmTokens = new Set();
+const capturasMemoria = new Map();
+const MAX_CAPTURAS_MEMORIA = 30;
+const alertasPushEnviado = new Set();
 const ultimoEnvioPushPorZona = { sala: 0, cochera: 0, patio: 0 };
 const COOLDOWN_PUSH_MS = 14000;
+
+function guardarCapturaCircular(fotoId, buffer) {
+  if (capturasMemoria.size >= MAX_CAPTURAS_MEMORIA) {
+    const oldestKey = capturasMemoria.keys().next().value;
+    if (oldestKey) capturasMemoria.delete(oldestKey);
+  }
+  capturasMemoria.set(fotoId, buffer);
+}
 
 function verificarSesionApp(req, res, next) {
   const token = req.headers['x-session-token'];
@@ -161,7 +203,41 @@ function verificarEsp32(req, res, next) {
   next();
 }
 
-async function enviarNotificacionExpo(titulo, cuerpo, datosExtra = {}) {
+async function enviarNotificacionPush(titulo, cuerpo, datosExtra = {}, imageUrl = null) {
+  if (firebaseMessaging && fcmTokens.size > 0) {
+    const dataStrings = {};
+    for (const [k, v] of Object.entries(datosExtra || {})) {
+      if (v !== undefined && v !== null) {
+        dataStrings[k] = typeof v === 'string' ? v : JSON.stringify(v);
+      }
+    }
+    if (imageUrl) dataStrings.imageUrl = imageUrl;
+
+    const message = {
+      tokens: Array.from(fcmTokens),
+      notification: {
+        title: titulo,
+        body: cuerpo,
+        ...(imageUrl ? { imageUrl } : {})
+      },
+      android: {
+        priority: 'high',
+        notification: {
+          channelId: 'alertas-alarma',
+          sound: 'default',
+          ...(imageUrl ? { imageUrl } : {})
+        }
+      },
+      data: dataStrings
+    };
+
+    try {
+      await firebaseMessaging.sendEachForMulticast(message);
+    } catch (err) {
+      console.error('Error enviando push FCM:', err.message);
+    }
+  }
+
   if (expoPushTokens.size === 0) return;
 
   const mensajes = Array.from(expoPushTokens).map((token) => ({
@@ -171,7 +247,8 @@ async function enviarNotificacionExpo(titulo, cuerpo, datosExtra = {}) {
     channelId: 'alertas-alarma',
     title: titulo,
     body: cuerpo,
-    data: datosExtra
+    ...(imageUrl ? { richContent: { image: imageUrl } } : {}),
+    data: { ...datosExtra, ...(imageUrl ? { imageUrl } : {}) }
   }));
 
   try {
@@ -251,12 +328,30 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 app.post('/api/push-token', verificarSesionApp, (req, res) => {
-  const { token } = req.body;
-  if (token && token.startsWith('ExponentPushToken')) {
-    expoPushTokens.add(token);
-    return res.json({ ok: true, totalTokens: expoPushTokens.size });
+  const { token, fcmToken } = req.body || {};
+  let registrado = false;
+
+  if (token && typeof token === 'string') {
+    if (token.startsWith('ExponentPushToken')) {
+      expoPushTokens.add(token);
+      registrado = true;
+    } else {
+      fcmTokens.add(token);
+      registrado = true;
+    }
   }
-  return res.status(400).json({ ok: false, error: 'Token Expo inválido' });
+  if (fcmToken && typeof fcmToken === 'string') {
+    fcmTokens.add(fcmToken);
+    registrado = true;
+  }
+
+  if (registrado) {
+    return res.json({
+      ok: true,
+      totalTokens: expoPushTokens.size + fcmTokens.size
+    });
+  }
+  return res.status(400).json({ ok: false, error: 'Token push inválido' });
 });
 
 app.get('/api/state', verificarSesionApp, (req, res) => {
@@ -544,7 +639,7 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
 });
 
 app.post('/api/esp32/alert', verificarEsp32, async (req, res) => {
-  const { zona, sensor, detalle, sirenaDisparada } = req.body;
+  const { zona, sensor, detalle, sirenaDisparada, alertaId } = req.body;
 
   systemState.ultimoLatidoEsp32 = Date.now();
   if (typeof sirenaDisparada === 'boolean') {
@@ -558,19 +653,22 @@ app.post('/api/esp32/alert', verificarEsp32, async (req, res) => {
   };
 
   const nombreLegible = nombresZona[zona] || zona;
-  const descripcionSensor =
-    sensor === 'presencia' || sensor === 'radar'
-      ? 'Presencia humana detectada'
-      : 'Vibración / golpe detectado';
+  const esPresencia = sensor === 'presencia' || sensor === 'radar';
+  const descripcionSensor = esPresencia
+    ? 'Presencia humana detectada'
+    : 'Vibración / golpe detectado';
 
+  const idEvento = alertaId ? String(alertaId) : Date.now().toString();
   const evento = {
-    id: Date.now().toString(),
+    id: idEvento,
+    alertaId: idEvento,
     zona,
     nombreZona: nombreLegible,
     sensor,
     detalle: detalle || descripcionSensor,
     sirenaDisparada: Boolean(sirenaDisparada),
-    fechaHora: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' })
+    fechaHora: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' }),
+    imagenes: []
   };
 
   systemState.historial.unshift(evento);
@@ -584,23 +682,115 @@ app.post('/api/esp32/alert', verificarEsp32, async (req, res) => {
     detalles: `${evento.detalle} • ${sirenaDisparada ? 'Sirena 12V activada' : 'Solo notificación'}`,
     dispositivo: 'ESP32 Central',
     origen: 'esp32',
-    ip: obtenerIpCliente(req)
+    ip: obtenerIpCliente(req),
+    alertaId: idEvento,
+    imagenes: evento.imagenes
   });
 
   const ahora = Date.now();
   const ultimoEnvio = ultimoEnvioPushPorZona[zona] || 0;
+  const estadoSirenaTexto = sirenaDisparada ? '🔊 Sirena activada' : '📲 Solo notificación';
 
   if (ahora - ultimoEnvio > COOLDOWN_PUSH_MS) {
     ultimoEnvioPushPorZona[zona] = ahora;
-    const estadoSirenaTexto = sirenaDisparada ? '🔊 Sirena activada' : '📲 Solo notificación';
-    await enviarNotificacionExpo(
-      `🚨 Alerta en ${nombreLegible}`,
-      `${evento.detalle} • ${estadoSirenaTexto}`,
-      evento
-    );
+    const esperaFotoSala = zona === 'sala' && esPresencia && Boolean(alertaId);
+
+    if (esperaFotoSala) {
+      // Esperar brevemente la captura del canal 502 para enviar una sola notificación con foto
+      setTimeout(() => {
+        if (!alertasPushEnviado.has(idEvento) && evento.imagenes.length === 0) {
+          alertasPushEnviado.add(idEvento);
+          enviarNotificacionPush(
+            `🚨 Alerta en ${nombreLegible}`,
+            `${evento.detalle} • ${estadoSirenaTexto}`,
+            evento
+          );
+        }
+      }, 7000);
+    } else {
+      alertasPushEnviado.add(idEvento);
+      await enviarNotificacionPush(
+        `🚨 Alerta en ${nombreLegible}`,
+        `${evento.detalle} • ${estadoSirenaTexto}`,
+        evento
+      );
+    }
   }
 
   res.json({ ok: true, eventoRegistrado: evento.id });
+});
+
+app.post(
+  '/api/capturas',
+  verificarEsp32,
+  express.raw({ type: 'image/jpeg', limit: '2mb' }),
+  async (req, res) => {
+    const alertaId = req.headers['x-alerta-id'] ? String(req.headers['x-alerta-id']) : null;
+    const zona = req.headers['x-zona'] ? String(req.headers['x-zona']) : 'sala';
+    const canal = req.headers['x-canal'] ? String(req.headers['x-canal']) : 'desconocido';
+
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ ok: false, error: 'Imagen JPEG vacía o inválida' });
+    }
+
+    const fotoId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    guardarCapturaCircular(fotoId, req.body);
+
+    const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const baseUrl = process.env.PUBLIC_BASE_URL || `${proto}://${req.get('host')}`;
+    const url = `${baseUrl}/api/capturas/${fotoId}.jpg`;
+
+    let eventoAsociado = null;
+    if (alertaId) {
+      eventoAsociado = systemState.historial.find(
+        (e) => e.id === alertaId || e.alertaId === alertaId
+      );
+      if (eventoAsociado) {
+        if (!Array.isArray(eventoAsociado.imagenes)) {
+          eventoAsociado.imagenes = [];
+        }
+        eventoAsociado.imagenes.push({ canal, url });
+      }
+
+      const logAsociado = bitacoraLogs.find((l) => l.alertaId === alertaId);
+      if (logAsociado) {
+        if (!Array.isArray(logAsociado.imagenes)) {
+          logAsociado.imagenes = [];
+        }
+        if (!logAsociado.imagenes.some((img) => img.url === url)) {
+          logAsociado.imagenes.push({ canal, url });
+        }
+      }
+    }
+
+    if (canal === '502' && (!alertaId || !alertasPushEnviado.has(alertaId))) {
+      if (alertaId) alertasPushEnviado.add(alertaId);
+      const nombreLegible = zona === 'sala' ? 'Puerta Principal (Sala)' : zona;
+      const detalle = eventoAsociado?.detalle || 'Presencia humana detectada';
+      const estadoSirenaTexto = eventoAsociado?.sirenaDisparada
+        ? '🔊 Sirena activada'
+        : '📲 Solo notificación';
+
+      await enviarNotificacionPush(
+        `🚨 Alerta en ${nombreLegible}`,
+        `${detalle} • ${estadoSirenaTexto}`,
+        eventoAsociado || { id: alertaId, zona, canal, imageUrl: url },
+        url
+      );
+    }
+
+    return res.json({ ok: true, fotoId, canal, url, bytes: req.body.length });
+  }
+);
+
+app.get('/api/capturas/:fotoId.jpg', (req, res) => {
+  const buffer = capturasMemoria.get(req.params.fotoId);
+  if (!buffer) {
+    return res.status(404).json({ ok: false, error: 'Captura no encontrada o expirada' });
+  }
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.send(buffer);
 });
 
 app.listen(PORT, () => {

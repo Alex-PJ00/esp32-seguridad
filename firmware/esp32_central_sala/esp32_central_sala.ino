@@ -6,15 +6,22 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <mbedtls/md.h>
+#include <mbedtls/base64.h>
 
 // ==========================================
-// 1. CONFIGURACIÓN DE RED Y SERVIDOR RENDER
+// 1. CONFIGURACIÓN DE RED, DVR Y SERVIDOR RENDER
 // ==========================================
 const char* WIFI_SSID     = "HUAWEI-2.4G-Jh89";
 const char* WIFI_PASSWORD = "XC3UnnEc";
 
 const char* SERVER_URL    = "https://sistema-seguridad-esp32.onrender.com";
 const char* ESP_API_KEY   = "esp32_trujillo_2026";
+
+const char* DVR_IP        = "192.168.18.38";
+const char* DVR_USER      = "admin";
+const char* DVR_PASS      = "CAMBIAR_CLAVE_DVR";
+const size_t MAX_CAPTURE_BYTES = 130 * 1024; // Límite de 130 KB para proteger RAM del ESP32
 
 // ==========================================
 // 2. PINES DEL ESP32 CENTRAL (30 PINES)
@@ -95,8 +102,10 @@ uint8_t macCochera[6] = {0};
 bool tieneMacCochera = false;
 
 bool enviarAlertHttpPendiente = false;
-String httpZona, httpSensor, httpDetalle;
+String httpZona, httpSensor, httpDetalle, httpAlertaId;
 bool httpSirenaDisparada = false;
+bool capturarDvrPendiente = false;
+String capturaAlertaId = "";
 
 // ==========================================
 // UTILIDADES DE HORA Y HORARIO (UTC-5)
@@ -320,7 +329,13 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
   httpSensor = s;
   httpDetalle = String(detalle);
   httpSirenaDisparada = disparoFisico;
+  httpAlertaId = String(millis()) + "-" + String(random(1000, 9999));
   enviarAlertHttpPendiente = true;
+
+  if (z == "sala" && esPresencia) {
+    capturaAlertaId = httpAlertaId;
+    capturarDvrPendiente = true;
+  }
 }
 
 void enviarConfigANodoCochera() {
@@ -376,11 +391,12 @@ void enviarAlertaARender() {
     http.addHeader("x-esp-key", ESP_API_KEY);
     http.setTimeout(5000);
 
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<384> doc;
     doc["zona"] = httpZona;
     doc["sensor"] = httpSensor;
     doc["detalle"] = httpDetalle;
     doc["sirenaDisparada"] = httpSirenaDisparada;
+    doc["alertaId"] = httpAlertaId;
 
     String payload;
     serializeJson(doc, payload);
@@ -388,6 +404,200 @@ void enviarAlertaARender() {
     http.POST(payload);
     http.end();
   }
+}
+
+// ==========================================
+// CAPTURA JPEG DESDE DVR HIKVISION (ISAPI)
+// ==========================================
+String calcularMd5Hex(const String& texto) {
+  unsigned char hash[16];
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_MD5), 0);
+  mbedtls_md_starts(&ctx);
+  mbedtls_md_update(&ctx, (const unsigned char*)texto.c_str(), texto.length());
+  mbedtls_md_finish(&ctx, hash);
+  mbedtls_md_free(&ctx);
+
+  char hexOut[33];
+  for (int i = 0; i < 16; i++) {
+    sprintf(hexOut + (i * 2), "%02x", hash[i]);
+  }
+  hexOut[32] = '\0';
+  return String(hexOut);
+}
+
+String extraerParametroDigest(const String& header, const char* clave) {
+  String patron = String(clave) + "=";
+  int idx = header.indexOf(patron);
+  if (idx < 0) return "";
+  int start = idx + patron.length();
+  if (start < (int)header.length() && header[start] == '"') {
+    start++;
+    int end = header.indexOf('"', start);
+    return end > start ? header.substring(start, end) : "";
+  }
+  int end = header.indexOf(',', start);
+  if (end < 0) end = header.length();
+  String val = header.substring(start, end);
+  val.trim();
+  return val;
+}
+
+String construirBasicAuth(const char* user, const char* pass) {
+  String creds = String(user) + ":" + String(pass);
+  size_t outLen = 0;
+  unsigned char encoded[128];
+  if (mbedtls_base64_encode(encoded, sizeof(encoded) - 1, &outLen,
+                            (const unsigned char*)creds.c_str(), creds.length()) == 0) {
+    encoded[outLen] = '\0';
+    return "Basic " + String((char*)encoded);
+  }
+  return "";
+}
+
+String construirDigestAuth(const String& wwwAuth, const char* metodo, const char* uri) {
+  String realm  = extraerParametroDigest(wwwAuth, "realm");
+  String nonce  = extraerParametroDigest(wwwAuth, "nonce");
+  String qop    = extraerParametroDigest(wwwAuth, "qop");
+  String opaque = extraerParametroDigest(wwwAuth, "opaque");
+
+  String ha1 = calcularMd5Hex(String(DVR_USER) + ":" + realm + ":" + String(DVR_PASS));
+  String ha2 = calcularMd5Hex(String(metodo) + ":" + String(uri));
+  String nc = "00000001";
+  String cnonce = String(random(100000, 999999));
+
+  String response;
+  String qopUsado = "";
+  if (qop.indexOf("auth") >= 0) {
+    qopUsado = "auth";
+    response = calcularMd5Hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":" + qopUsado + ":" + ha2);
+  } else {
+    response = calcularMd5Hex(ha1 + ":" + nonce + ":" + ha2);
+  }
+
+  String auth = "Digest username=\"" + String(DVR_USER) +
+                "\", realm=\"" + realm +
+                "\", nonce=\"" + nonce +
+                "\", uri=\"" + String(uri) +
+                "\", response=\"" + response + "\"";
+  if (qopUsado.length() > 0) {
+    auth += ", qop=" + qopUsado + ", nc=" + nc + ", cnonce=\"" + cnonce + "\"";
+  }
+  if (opaque.length() > 0) {
+    auth += ", opaque=\"" + opaque + "\"";
+  }
+  return auth;
+}
+
+void capturarYSubirCanalDVR(const char* rutaIsapi, const char* canalEtiqueta, const String& alertaId) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  String urlDvr = String("http://") + DVR_IP + String(rutaIsapi);
+  HTTPClient httpDvr;
+  const char* headerKeys[] = { "WWW-Authenticate" };
+  httpDvr.collectHeaders(headerKeys, 1);
+  httpDvr.setTimeout(6000);
+
+  if (!httpDvr.begin(urlDvr)) {
+    Serial.printf("[DVR] Error iniciando conexión para canal %s\n", canalEtiqueta);
+    return;
+  }
+
+  int code = httpDvr.GET();
+  String authHeader = "";
+
+  if (code == 401) {
+    String wwwAuth = httpDvr.header("WWW-Authenticate");
+    httpDvr.end();
+
+    if (wwwAuth.indexOf("Digest") >= 0 || wwwAuth.indexOf("digest") >= 0) {
+      authHeader = construirDigestAuth(wwwAuth, "GET", rutaIsapi);
+    } else {
+      authHeader = construirBasicAuth(DVR_USER, DVR_PASS);
+    }
+
+    if (!httpDvr.begin(urlDvr)) return;
+    httpDvr.setTimeout(6000);
+    if (authHeader.length() > 0) {
+      httpDvr.addHeader("Authorization", authHeader);
+    }
+    code = httpDvr.GET();
+  }
+
+  if (code != 200) {
+    Serial.printf("[DVR] Canal %s respondió HTTP %d\n", canalEtiqueta, code);
+    httpDvr.end();
+    return;
+  }
+
+  int contentLen = httpDvr.getSize();
+  if (contentLen > (int)MAX_CAPTURE_BYTES) {
+    Serial.printf("[DVR] Canal %s excede límite de 130 KB (%d bytes)\n", canalEtiqueta, contentLen);
+    httpDvr.end();
+    return;
+  }
+
+  size_t allocSize = (contentLen > 0) ? (size_t)contentLen : MAX_CAPTURE_BYTES;
+  uint8_t* buffer = (uint8_t*)malloc(allocSize);
+  if (!buffer) {
+    Serial.printf("[DVR] Sin memoria RAM para capturar canal %s\n", canalEtiqueta);
+    httpDvr.end();
+    return;
+  }
+
+  WiFiClient* stream = httpDvr.getStreamPtr();
+  size_t bytesRead = 0;
+  unsigned long inicioLectura = millis();
+
+  while (httpDvr.connected() && (contentLen < 0 || bytesRead < (size_t)contentLen)) {
+    size_t avail = stream->available();
+    if (avail > 0) {
+      size_t espacio = allocSize - bytesRead;
+      if (espacio == 0) break;
+      size_t porLeer = avail < espacio ? avail : espacio;
+      int leidos = stream->readBytes(buffer + bytesRead, porLeer);
+      if (leidos > 0) {
+        bytesRead += (size_t)leidos;
+        inicioLectura = millis();
+      }
+    } else if (millis() - inicioLectura > 3000) {
+      break;
+    } else {
+      delay(2);
+    }
+    actualizarPatronSirena(millis());
+  }
+  httpDvr.end();
+
+  if (bytesRead == 0) {
+    Serial.printf("[DVR] Canal %s devolvió 0 bytes\n", canalEtiqueta);
+    free(buffer);
+    return;
+  }
+
+  Serial.printf("[DVR] Canal %s capturado (%u bytes). Subiendo a Render...\n",
+                canalEtiqueta, (unsigned int)bytesRead);
+
+  WiFiClientSecure clientRender;
+  clientRender.setInsecure();
+  HTTPClient httpUpload;
+  String uploadUrl = String(SERVER_URL) + "/api/capturas";
+
+  if (httpUpload.begin(clientRender, uploadUrl)) {
+    httpUpload.setTimeout(8000);
+    httpUpload.addHeader("Content-Type", "image/jpeg");
+    httpUpload.addHeader("x-esp-key", ESP_API_KEY);
+    httpUpload.addHeader("x-alerta-id", alertaId);
+    httpUpload.addHeader("x-zona", "sala");
+    httpUpload.addHeader("x-canal", canalEtiqueta);
+
+    int uploadCode = httpUpload.POST(buffer, bytesRead);
+    Serial.printf("[DVR] Subida canal %s -> HTTP %d\n", canalEtiqueta, uploadCode);
+    httpUpload.end();
+  }
+
+  free(buffer);
 }
 
 void sincronizarConRender() {
@@ -641,10 +851,17 @@ void loop() {
   // 4. Control de tiempo y patrón (continuo o intermitente) de la sirena
   actualizarPatronSirena(ahora);
 
-  // 5. Envío de alerta HTTP pendiente al servidor Render
+  // 5. Envío de alerta HTTP pendiente al servidor Render y capturas DVR de Sala
   if (enviarAlertHttpPendiente) {
     enviarAlertHttpPendiente = false;
     enviarAlertaARender();
+  }
+
+  if (capturarDvrPendiente) {
+    capturarDvrPendiente = false;
+    capturarYSubirCanalDVR("/ISAPI/ContentMgmt/StreamingProxy/channels/502/picture", "502", capturaAlertaId);
+    actualizarPatronSirena(millis());
+    capturarYSubirCanalDVR("/ISAPI/Streaming/channels/302/picture", "302", capturaAlertaId);
   }
 
   // 6. Sincronización periódica cada 4 segundos con Render

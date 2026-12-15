@@ -16,6 +16,7 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { apiRequest } from '../config/api';
 import DurationSlider from '../components/DurationSlider';
+import AlertItem from '../components/AlertItem';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -558,14 +559,7 @@ export default function DashboardScreen({ session, onLogout }) {
           <Text style={styles.zoneSub}>Sin eventos recientes.</Text>
         ) : (
           state.historial.slice(0, 15).map((item) => (
-            <View key={item.id} style={styles.logRow}>
-              <Text style={styles.logTitle}>
-                [{item.nombreZona || item.zona}] {item.detalle}
-              </Text>
-              <Text style={styles.logMeta}>
-                {item.fechaHora} • {item.sirenaDisparada ? 'Sirena activada' : 'Solo notificación'}
-              </Text>
-            </View>
+            <AlertItem key={item.id} item={item} />
           ))
         )}
       </View>

@@ -816,6 +816,51 @@ export default function DashboardScreen({ session, onLogout }) {
                           {item.fechaHora} •{' '}
                           {item.sirenaDisparada ? 'Sirena 12V activada' : 'Solo notificación'}
                         </div>
+                        {Array.isArray(item.imagenes) && item.imagenes.length > 0 && (
+                          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                            {item.imagenes.map((img, idx) => (
+                              <a
+                                key={`${img.canal}-${idx}`}
+                                href={img.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`Abrir captura canal ${img.canal} en tamaño completo`}
+                                style={{
+                                  display: 'inline-flex',
+                                  flexDirection: 'column',
+                                  textDecoration: 'none',
+                                  background: '#0f172a',
+                                  border: '1px solid #334155',
+                                  borderRadius: 8,
+                                  overflow: 'hidden',
+                                  width: 120,
+                                }}
+                              >
+                                <img
+                                  src={img.url}
+                                  alt={`Canal ${img.canal}`}
+                                  style={{
+                                    width: '100%',
+                                    height: 72,
+                                    objectFit: 'cover',
+                                    display: 'block',
+                                  }}
+                                />
+                                <span
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    color: '#38bdf8',
+                                    textAlign: 'center',
+                                    padding: '3px 6px',
+                                  }}
+                                >
+                                  Cam {img.canal}
+                                </span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
