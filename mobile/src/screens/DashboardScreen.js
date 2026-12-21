@@ -94,6 +94,8 @@ export default function DashboardScreen({ session, onLogout }) {
     tiempoPresenciaContinuaSeg: { sala: 2, cochera: 2, patio: 2 },
     sirenaActiva: false,
     espOnline: false,
+    ntpOk: false,
+    horaEsp32: null,
     historial: [],
   });
 
@@ -167,6 +169,8 @@ export default function DashboardScreen({ session, onLogout }) {
           },
           sirenaActiva: Boolean(data.state.sirenaActiva),
           espOnline: Boolean(data.espOnline),
+          ntpOk: Boolean(data.state.ntpOk),
+          horaEsp32: data.state.horaEsp32 || null,
           historial: data.state.historial || [],
         }));
       }
@@ -308,6 +312,24 @@ export default function DashboardScreen({ session, onLogout }) {
     setState((prev) => ({ ...prev, sirenaActiva: false }));
   };
 
+  const reiniciarEsp32 = () => {
+    Alert.alert(
+      'Reiniciar ESP32 Central',
+      '¿Seguro que deseas reiniciar remotamente el ESP32? Tardará unos segundos en volver a estar en línea.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Reiniciar',
+          style: 'destructive',
+          onPress: async () => {
+            await updateConfig({ comando: 'REINICIAR_ESP32' });
+            Alert.alert('Reinicio enviado', 'El ESP32 Central se reiniciará en unos segundos.');
+          },
+        },
+      ]
+    );
+  };
+
   const horarioActual = state.horarios[zonaHorarioSel] || {
     activo: false,
     horaEncendido: '22:00',
@@ -336,10 +358,27 @@ export default function DashboardScreen({ session, onLogout }) {
               {state.espOnline ? 'ESP32 Central En Línea' : 'ESP32 Central Desconectado'}
             </Text>
           </View>
+          {state.espOnline && (
+            <Text
+              style={[
+                styles.scheduleTag,
+                { color: state.ntpOk ? '#38bdf8' : '#f59e0b', marginTop: 3 },
+              ]}
+            >
+              {state.ntpOk
+                ? `🕒 Hora ESP32 (NTP): ${state.horaEsp32 || '--:--'}`
+                : '⚠️ Sin hora NTP (reintentando...)'}
+            </Text>
+          )}
         </View>
-        <TouchableOpacity style={styles.logoutBtn} onPress={onLogout}>
-          <Text style={styles.logoutText}>Salir</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity style={styles.logoutBtn} onPress={reiniciarEsp32}>
+            <Text style={{ color: '#fbbf24', fontWeight: '600' }}>Reiniciar</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.logoutBtn} onPress={onLogout}>
+            <Text style={styles.logoutText}>Salir</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Zonas de Seguridad */}

@@ -51,6 +51,8 @@ export default function DashboardScreen({ session, onLogout }) {
     tiempoPresenciaContinuaSeg: { sala: 2, cochera: 2, patio: 2 },
     sirenaActiva: false,
     espOnline: false,
+    ntpOk: false,
+    horaEsp32: null,
     historial: [],
   });
 
@@ -153,6 +155,8 @@ export default function DashboardScreen({ session, onLogout }) {
           },
           sirenaActiva: Boolean(data.state.sirenaActiva),
           espOnline: Boolean(data.espOnline),
+          ntpOk: Boolean(data.state.ntpOk),
+          horaEsp32: data.state.horaEsp32 || null,
           historial: data.state.historial || [],
         }));
       }
@@ -390,6 +394,22 @@ export default function DashboardScreen({ session, onLogout }) {
     showToast('Comando de apagado de sirena enviado.');
   };
 
+  const reiniciarEsp32 = async () => {
+    const ok = window.confirm(
+      '¿Seguro que deseas reiniciar remotamente el ESP32 Central? Tardará unos segundos en reconectar.'
+    );
+    if (!ok) return;
+    await updateConfig(
+      { comando: 'REINICIAR_ESP32' },
+      {
+        tipo: 'COMANDO',
+        accion: 'Reinicio remoto de ESP32 solicitado',
+        detalles: 'Comando REINICIAR_ESP32 enviado a ESP32',
+      }
+    );
+    showToast('Reinicio enviado: el ESP32 se reiniciará en unos segundos.');
+  };
+
   const horarioActual = state.horarios[zonaHorarioSel] || {
     activo: false,
     horaEncendido: '22:00',
@@ -418,6 +438,19 @@ export default function DashboardScreen({ session, onLogout }) {
               <span>
                 {state.espOnline ? 'ESP32 Central En Línea' : 'ESP32 Central Desconectado'}
               </span>
+              {state.espOnline && (
+                <span
+                  style={{
+                    color: state.ntpOk ? '#38bdf8' : '#f59e0b',
+                    fontWeight: 600,
+                    fontSize: 12,
+                  }}
+                >
+                  {state.ntpOk
+                    ? `• 🕒 ${state.horaEsp32 || '--:--'} NTP`
+                    : '• ⚠️ Sin hora NTP'}
+                </span>
+              )}
               {state.sirenaActiva && <span className="siren-active-pill">SIRENA ACTIVA</span>}
             </div>
           </div>
@@ -428,6 +461,15 @@ export default function DashboardScreen({ session, onLogout }) {
             <Clock size={14} />
             Sesión: {remainingText}
           </span>
+          <button
+            className="btn-ghost"
+            style={{ borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
+            onClick={reiniciarEsp32}
+            title="Reiniciar ESP32 Central de forma remota"
+          >
+            <RefreshCw size={15} />
+            Reiniciar ESP32
+          </button>
           <button className="btn-ghost" onClick={handleManualRefresh} disabled={refreshing}>
             <RefreshCw size={15} />
             {refreshing ? 'Actualizando...' : 'Actualizar'}

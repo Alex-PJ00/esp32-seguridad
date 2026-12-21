@@ -101,11 +101,17 @@ volatile uint8_t ultimaMacRemota[6] = {0};
 uint8_t macCochera[6] = {0};
 bool tieneMacCochera = false;
 
-bool enviarAlertHttpPendiente = false;
+volatile bool enviarAlertHttpPendiente = false;
 String httpZona, httpSensor, httpDetalle, httpAlertaId;
-bool httpSirenaDisparada = false;
-bool capturarDvrPendiente = false;
+volatile bool httpSirenaDisparada = false;
+volatile bool capturarDvrPendiente = false;
 String capturaAlertaId = "";
+
+portMUX_TYPE redMux = portMUX_INITIALIZER_UNLOCKED;
+bool ntpSincronizado = false;
+unsigned long ultimoIntentoNtpMs = 0;
+unsigned long ultimoReintentoWifiMs = 0;
+volatile bool reinicioPendiente = false;
 
 // ==========================================
 // UTILIDADES DE HORA Y HORARIO (UTC-5)
@@ -126,11 +132,42 @@ String formatearMinutosAHora(int totalMin) {
   return String(buf);
 }
 
+String obtenerHoraActualStr() {
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo, 10) || timeinfo.tm_year <= 120) {
+    return "--:--";
+  }
+  char buf[6];
+  snprintf(buf, sizeof(buf), "%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min);
+  return String(buf);
+}
+
+void verificarYSincronizarNtp(unsigned long ahora) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  struct tm timeinfo;
+  if (getLocalTime(&timeinfo, 10) && timeinfo.tm_year > 120) {
+    if (!ntpSincronizado) {
+      ntpSincronizado = true;
+      Serial.printf("[NTP] Hora sincronizada: %02d:%02d:%02d\n",
+                    timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+    }
+    return;
+  }
+
+  ntpSincronizado = false;
+  if (ultimoIntentoNtpMs == 0 || (ahora - ultimoIntentoNtpMs >= 30000UL)) {
+    ultimoIntentoNtpMs = ahora;
+    Serial.println("[NTP] Solicitando hora a servidores NTP...");
+    configTime(-5 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+  }
+}
+
 bool evaluarHorario(const HorarioZona& h) {
   if (!h.activo) return true;
 
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 50)) {
+  if (!getLocalTime(&timeinfo, 10) || timeinfo.tm_year <= 120) {
     return true;
   }
 
@@ -325,6 +362,7 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
     Serial.printf("[SOLO NOTIFICACION] Alerta (%s) en %s sin sonar sirena.\n", sensor, zona);
   }
 
+  portENTER_CRITICAL(&redMux);
   httpZona = z;
   httpSensor = s;
   httpDetalle = String(detalle);
@@ -340,6 +378,7 @@ void procesarEventoSeguridad(const char* zona, const char* sensor, const char* d
     capturaAlertaId = httpAlertaId;
     capturarDvrPendiente = true;
   }
+  portEXIT_CRITICAL(&redMux);
 }
 
 void enviarConfigANodoCochera() {
@@ -620,6 +659,8 @@ void sincronizarConRender() {
     StaticJsonDocument<768> docOut;
     docOut["sirenaActiva"] = sirenaActiva;
     docOut["inicializando"] = primeraSincronizacion;
+    docOut["ntpOk"] = ntpSincronizado;
+    docOut["horaEsp32"] = obtenerHoraActualStr();
 
     JsonObject actObj = docOut.createNestedObject("horariosActivosAhora");
     actObj["sala"] = evaluarHorario(horSala);
@@ -745,11 +786,66 @@ void sincronizarConRender() {
             apagarSirena();
           } else if (cmd == "TEST_SIRENA") {
             activarSirena(false);
+          } else if (cmd == "REINICIAR_ESP32") {
+            Serial.println("[CMD] Reinicio remoto solicitado desde la app/web.");
+            reinicioPendiente = true;
           }
         }
       }
     }
     http.end();
+  }
+}
+
+// Tarea en Núcleo 0: Wi-Fi, NTP, Alertas HTTP, Capturas DVR y Sync con Render
+// Nunca bloquea al Núcleo 1 (sensores locales, ESP-NOW y sirena 12V)
+void tareaRedYRender(void* pvParameters) {
+  for (;;) {
+    unsigned long ahora = millis();
+
+    if (WiFi.status() != WL_CONNECTED) {
+      ntpSincronizado = false;
+      if (ahora - ultimoReintentoWifiMs >= 30000UL) {
+        ultimoReintentoWifiMs = ahora;
+        Serial.println("[WIFI] Sin conexión. Reintentando en segundo plano...");
+        WiFi.reconnect();
+      }
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+
+    verificarYSincronizarNtp(ahora);
+
+    if (enviarAlertHttpPendiente) {
+      portENTER_CRITICAL(&redMux);
+      enviarAlertHttpPendiente = false;
+      portEXIT_CRITICAL(&redMux);
+      enviarAlertaARender();
+    }
+
+    if (capturarDvrPendiente) {
+      String idCaptura;
+      portENTER_CRITICAL(&redMux);
+      capturarDvrPendiente = false;
+      idCaptura = capturaAlertaId;
+      portEXIT_CRITICAL(&redMux);
+
+      capturarYSubirCanalDVR("/ISAPI/ContentMgmt/StreamingProxy/channels/502/picture", "502", idCaptura);
+      capturarYSubirCanalDVR("/ISAPI/Streaming/channels/302/picture", "302", idCaptura);
+    }
+
+    if (ahora - ultimoSyncMs >= INTERVALO_SYNC_MS) {
+      ultimoSyncMs = ahora;
+      sincronizarConRender();
+    }
+
+    if (reinicioPendiente) {
+      Serial.println("[SISTEMA] Reiniciando ESP32...");
+      vTaskDelay(pdMS_TO_TICKS(300));
+      ESP.restart();
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
 
@@ -766,6 +862,7 @@ void setup() {
   cargarConfiguracionNVS();
 
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.print("Conectando a Wi-Fi");
@@ -781,6 +878,8 @@ void setup() {
     Serial.print("Wi-Fi conectado. IP: ");
     Serial.println(WiFi.localIP());
     configTime(-5 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+  } else {
+    Serial.println("[WIFI] Router aún no responde. Modo local activo y reconexión en Núcleo 0.");
   }
 
   Serial.print("DIRECCIÓN MAC ESP32 CENTRAL: ");
@@ -790,6 +889,16 @@ void setup() {
     esp_now_register_recv_cb(onDataRecv);
     Serial.printf("Receptor ESP-NOW listo en canal %d.\n", WiFi.channel());
   }
+
+  xTaskCreatePinnedToCore(
+    tareaRedYRender,
+    "TareaRedYRender",
+    10240,
+    NULL,
+    1,
+    NULL,
+    0
+  );
 }
 
 void loop() {
@@ -852,29 +961,7 @@ void loop() {
     inicioPresenciaSalaMs = 0;
   }
 
-  // 4. Control de tiempo y patrón (continuo o intermitente) de la sirena
+  // 4. Control de tiempo y patrón (continuo o intermitente) de la sirena (Núcleo 1 en tiempo real)
   actualizarPatronSirena(ahora);
-
-  // 5. Envío de alerta HTTP pendiente al servidor Render y capturas DVR de Sala
-  if (enviarAlertHttpPendiente) {
-    enviarAlertHttpPendiente = false;
-    enviarAlertaARender();
-  }
-
-  if (capturarDvrPendiente) {
-    capturarDvrPendiente = false;
-    capturarYSubirCanalDVR("/ISAPI/ContentMgmt/StreamingProxy/channels/502/picture", "502", capturaAlertaId);
-    actualizarPatronSirena(millis());
-    capturarYSubirCanalDVR("/ISAPI/Streaming/channels/302/picture", "302", capturaAlertaId);
-  }
-
-  // 6. Sincronización periódica cada 4 segundos con Render
-  if (ahora - ultimoSyncMs >= INTERVALO_SYNC_MS) {
-    ultimoSyncMs = ahora;
-    if (WiFi.status() != WL_CONNECTED) {
-      WiFi.reconnect();
-    } else {
-      sincronizarConRender();
-    }
-  }
+  delay(10);
 }
