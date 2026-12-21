@@ -159,6 +159,8 @@ let systemState = {
   comandoPendiente: null,
   configVersion: 1,
   ultimoLatidoEsp32: null,
+  ntpOk: false,
+  horaEsp32: null,
   historial: []
 };
 
@@ -537,14 +539,20 @@ app.post('/api/config', verificarSesionApp, (req, res) => {
       }
     });
   }
-  if (comando === 'APAGAR_SIRENA' || comando === 'TEST_SIRENA') {
+  if (comando === 'APAGAR_SIRENA' || comando === 'TEST_SIRENA' || comando === 'REINICIAR_ESP32') {
     systemState.comandoPendiente = comando;
     if (comando === 'APAGAR_SIRENA') {
       systemState.sirenaActiva = false;
     }
+    const accionCmd =
+      comando === 'TEST_SIRENA'
+        ? 'Prueba de sirena enviada'
+        : comando === 'REINICIAR_ESP32'
+          ? 'Reinicio remoto de ESP32 solicitado'
+          : 'Sirena apagada manualmente';
     registrarLog({
       tipo: 'COMANDO',
-      accion: comando === 'TEST_SIRENA' ? 'Prueba de sirena enviada' : 'Sirena apagada manualmente',
+      accion: accionCmd,
       detalles: `Comando ${comando} encolado para ESP32`,
       dispositivo: infoDisp.dispositivo,
       origen: infoDisp.origen,
@@ -568,10 +576,14 @@ app.post('/api/esp32/sync', verificarEsp32, (req, res) => {
     duracionSirenaPresenciaNvs,
     tiempoPresenciaContinuaNvs,
     horariosNvs,
+    ntpOk,
+    horaEsp32,
     inicializando
   } = req.body;
 
   systemState.ultimoLatidoEsp32 = Date.now();
+  if (typeof ntpOk === 'boolean') systemState.ntpOk = ntpOk;
+  if (typeof horaEsp32 === 'string') systemState.horaEsp32 = horaEsp32;
 
   if (inicializando && zonasNvs) {
     systemState.zonas = zonasNvs;
