@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -105,6 +105,7 @@ export default function DashboardScreen({ session, onLogout }) {
   const [arrastrandoSlider, setArrastrandoSlider] = useState(false);
   const [arrastrandoSliderPresencia, setArrastrandoSliderPresencia] = useState(false);
   const [arrastrandoTpZona, setArrastrandoTpZona] = useState(null);
+  const lastMutationAtRef = useRef(0);
 
   useEffect(() => {
     if (!token) return;
@@ -124,8 +125,10 @@ export default function DashboardScreen({ session, onLogout }) {
 
   const cargarEstado = useCallback(async () => {
     if (!token) return;
+    const reqStartedAt = Date.now();
     try {
       const data = await apiRequest('/api/state', { token });
+      if (reqStartedAt < lastMutationAtRef.current) return;
       if (data?.ok && data?.state) {
         setState((prev) => ({
           ...prev,
@@ -196,6 +199,7 @@ export default function DashboardScreen({ session, onLogout }) {
   const updateConfig = useCallback(
     async (payload) => {
       if (!token) return;
+      lastMutationAtRef.current = Date.now();
       try {
         const data = await apiRequest('/api/config', {
           method: 'POST',

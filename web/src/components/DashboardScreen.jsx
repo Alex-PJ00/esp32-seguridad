@@ -80,6 +80,7 @@ export default function DashboardScreen({ session, onLogout }) {
   ]);
 
   const toastTimerRef = useRef(null);
+  const lastMutationAtRef = useRef(0);
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -110,8 +111,10 @@ export default function DashboardScreen({ session, onLogout }) {
 
   const cargarEstado = useCallback(async () => {
     if (!token) return;
+    const reqStartedAt = Date.now();
     try {
       const data = await apiRequest('/api/state', { token });
+      if (reqStartedAt < lastMutationAtRef.current) return;
       if (data?.ok && data?.state) {
         setState((prev) => ({
           ...prev,
@@ -205,6 +208,7 @@ export default function DashboardScreen({ session, onLogout }) {
   const updateConfig = useCallback(
     async (payload, logMeta) => {
       if (!token) return;
+      lastMutationAtRef.current = Date.now();
       try {
         const data = await apiRequest('/api/config', {
           method: 'POST',
